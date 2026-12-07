@@ -1,7 +1,7 @@
 """The per-frame session record the film is cut from.
 
 <out>/<YYYYMMDD-HHMMSS>-<source>/
-  session.json   model JSON + onnx sha256, source, smoothing config, app commit, runtime, start/end
+  session.json   model JSON + onnx sha256, source, smoothing and crop config, app commit, runtime, start/end
   frames.jsonl   one line per processed frame (the same state the page receives)
   events.json    every change of the shown state
   camera.mp4     camera sources only: the raw frames, frame k = src_frame k in frames.jsonl
@@ -42,6 +42,7 @@ class Recorder:
             "model_sha256": model.sha256(),
             "source": source.info(),
             "smoothing": smoothing.to_dict(),
+            "crop": model.crop.describe(source.width, source.height),
             "app_commit": app_commit(),
             "start": start.isoformat(timespec="milliseconds"),
             "runtime": model.runtime_info(),
@@ -79,6 +80,14 @@ class Recorder:
             if state.get("event"):
                 self.events.append(state["event"])
                 (self.dir / "events.json").write_text(json.dumps(self.events, indent=1), encoding="utf-8")
+
+    def pause_mark(self, status: str) -> None:
+        """Pause/resume from the page. Paused time is not in the record: file sources continue at the next frame
+        with t continuing from the last frame (no gap); camera sources record nothing while paused and t is wall time,
+        so the gap shows. Either way every pause is listed here with the frame count at that moment."""
+        with self._lock:
+            self.session.setdefault("pauses", []).append(
+                {"status": status, "after_frames": self._n, "wall": datetime.now().isoformat(timespec="milliseconds")})
 
     def skip(self, loop: int, src_frame: int, t: float) -> None:
         with self._lock:

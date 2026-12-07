@@ -1,6 +1,33 @@
 // Distracted driver detector page. Everything on screen comes from the server's messages:
-// hello (model, source, last 60 s, last events), status, and per frame [state JSON + that frame's JPEG].
+// hello (model, source, crop, last 60 s, last events), status, and per frame [state JSON + that frame's JPEG].
+//
+// Render mode (index.html?render): no WebSocket. `python -m ddd.render` drives the page through window.__render,
+// handing it the recorded hello and, per output frame, the session frames due by then. Time is virtual: every timer
+// below goes through `clock`, and all CSS transitions/animations are paused and set to the virtual time before each
+// screenshot (syncAnimations). The drawing code is the same in both modes.
 'use strict';
+
+const RENDER = new URLSearchParams(location.search).has('render');
+
+/* ---------------- clock: real timers live, a virtual clock in render mode ---------------- */
+const clock = RENDER ? (() => {
+  let now = 0, seq = 0, queue = [];
+  const add = (at, fn) => { queue.push({at, seq: seq++, fn}); };
+  return {
+    get now() { return now; },
+    after: (ms, fn) => add(now + ms, fn),
+    nextFrame: fn => add(now + 1e-6, fn),          // the next output frame
+    advance(t) {                                   // run every timer due by t, in time order
+      now = t;
+      for (;;) {
+        const due = queue.filter(q => q.at <= now).sort((a, b) => a.at - b.at || a.seq - b.seq)[0];
+        if (!due) break;
+        queue = queue.filter(q => q !== due);
+        due.fn();
+      }
+    },
+  };
+})() : {after: (ms, fn) => setTimeout(fn, ms), nextFrame: fn => requestAnimationFrame(fn)};
 
 const COLORS = ['var(--safe)', 'var(--phone)', 'var(--phone)', 'var(--phone)', 'var(--phone)',
   'var(--radio)', 'var(--drink)', 'var(--reach)', 'var(--hair-c)', 'var(--passenger)'];
@@ -30,26 +57,37 @@ function buildStack() {
 
 /* ---------------- footage canvas ---------------- */
 const canvas = $('frame'), ctx = canvas.getContext('2d');
+if (RENDER) { canvas.width = 1920 * devicePixelRatio; canvas.height = 1080 * devicePixelRatio; }
 let sourceKey = null, needFade = true;
+let cropFrac = null;   // the model's field of view as [left, right] fractions of the frame width; null = whole frame
 function crossFadeFromCurrent() {
   const old = document.createElement('canvas'); old.width = canvas.width; old.height = canvas.height; old.className = 'old';
   old.getContext('2d').drawImage(canvas, 0, 0);
   $('footage').appendChild(old);
-  requestAnimationFrame(() => requestAnimationFrame(() => { old.style.opacity = 0; }));
-  setTimeout(() => old.remove(), 320);
+  clock.nextFrame(() => clock.nextFrame(() => { old.style.opacity = 0; }));
+  clock.after(320, () => old.remove());
 }
 function drawFrame(bmp) {
   if (needFade) { crossFadeFromCurrent(); needFade = false; }
   const W = canvas.width, H = canvas.height, s = Math.max(W / bmp.width, H / bmp.height);  // cover fit
-  const w = bmp.width * s, h = bmp.height * s;
-  ctx.drawImage(bmp, (W - w) / 2, (H - h) / 2, w, h);
+  const w = bmp.width * s, h = bmp.height * s, x = (W - w) / 2;
+  ctx.drawImage(bmp, x, (H - h) / 2, w, h);
+  if (cropFrac) {   // quietly dim what the model does not see; a hairline marks the edge of its view
+    const a = x + cropFrac[0] * w, b = x + cropFrac[1] * w, px = W / 1920;
+    ctx.fillStyle = 'rgba(0,0,0,.12)';
+    if (a > 0) ctx.fillRect(0, 0, a, H);
+    if (b < W) ctx.fillRect(b, 0, W - b, H);
+    ctx.fillStyle = 'rgba(255,255,255,.14)';
+    if (a > 0) ctx.fillRect(Math.round(a), 0, px, H);
+    if (b < W) ctx.fillRect(Math.round(b) - px, 0, px, H);
+  }
 }
 
 /* ---------------- hero ---------------- */
 function swapText(container, text) {
   const old = container.querySelector('.item:not(.out)');
   const n = document.createElement('div'); n.className = 'item' + (old ? ' in' : ''); n.textContent = text; container.appendChild(n);
-  if (old) { old.classList.add('out'); setTimeout(() => old.remove(), 210); }
+  if (old) { old.classList.add('out'); clock.after(210, () => old.remove()); }
 }
 
 /* ---------------- log ---------------- */
@@ -172,10 +210,13 @@ const pendingEvents = [];
 function onHello(h) {
   labels = h.labels; windowSec = h.config.timeline_seconds; logMax = h.config.log_events;
   const key = h.source.name + '|' + h.model.model;
-  if (key !== sourceKey) { needFade = true; sourceKey = key; }
+  if (key !== sourceKey) { needFade = !(RENDER && sourceKey === null); sourceKey = key; }   // a film starts on the picture
   $('src').textContent = h.source.name;
   $('model').textContent = h.model.model;
+  $('model').hidden = $('modelSep').hidden = !!h.standin;   // the stand-in note says it once
   $('standin').hidden = !h.standin;
+  const c = h.crop;
+  cropFrac = c && c.cropped ? [c.rect[0] / c.source_size[0], (c.rect[0] + c.rect[2]) / c.source_size[0]] : null;
   status = h.status;
   buildStack(); shownCls = null;
   history = h.timeline.map(([t0, cls]) => ({t0, cls}));
@@ -195,7 +236,7 @@ async function pump() {
     while (pending) {
       const p = pending; pending = null;
       const bmp = await createImageBitmap(p.blob);
-      await new Promise(r => requestAnimationFrame(r));
+      await new Promise(r => clock.nextFrame(r));
       drawFrame(bmp); applyState(p.state);   // the picture and its numbers land in the same paint
       bmp.close();
     }
@@ -234,4 +275,38 @@ addEventListener('keydown', e => {
   else if (e.code === 'KeyF') { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
 });
 renderPill();
-connect();
+if (!RENDER) connect();
+
+/* ---------------- render mode: driven by python -m ddd.render over the DevTools protocol ---------------- */
+if (RENDER) {
+  document.body.classList.add('render');
+  const started = new WeakMap();   // Animation -> virtual time it began
+  function syncAnimations() {
+    for (const a of document.getAnimations()) {
+      if (!started.has(a)) started.set(a, clock.now);
+      const el = clock.now - started.get(a), end = a.effect.getComputedTiming().endTime;
+      a.pause();
+      if (el >= end) a.finish(); else a.currentTime = el;
+    }
+  }
+  window.__render = {
+    init(hello) { live = true; onHello(hello); syncAnimations(); return true; },
+    // t: virtual ms of this output frame; states: session frames due since the last step, oldest first;
+    // jpeg: base64 picture of the newest of them (null when none is due)
+    async step(t, states, jpeg) {
+      clock.advance(t);
+      for (const s of states) if (s.event) pendingEvents.push(s.event);
+      if (states.length) {
+        const bytes = Uint8Array.from(atob(jpeg), ch => ch.charCodeAt(0));
+        const bmp = await createImageBitmap(new Blob([bytes], {type: 'image/jpeg'}));
+        drawFrame(bmp); applyState(states[states.length - 1]);
+        bmp.close();
+      }
+      syncAnimations();
+      const d = window.__ddd && window.__ddd.drawn;
+      return {i: d ? d.i : null, src_frame: d ? d.src_frame : null, t: d ? d.t : null, shown: d ? d.shown : null,
+              shown_conf: d ? d.shown_conf : null, num: $('num').textContent,
+              name: ($('name').querySelector('.item:not(.out)') || {}).textContent || null, animations: document.getAnimations().length};
+    },
+  };
+}

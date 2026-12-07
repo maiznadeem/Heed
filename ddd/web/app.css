@@ -42,6 +42,7 @@ body{font-family:var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased
 .pill .live{width:8px;height:8px;border-radius:50%;background:var(--cyan);box-shadow:0 0 0 3px rgba(143,223,255,.18),0 0 12px var(--cyan);transition:background .25s ease,box-shadow .25s ease}
 .pill b{font-weight:500;color:var(--ink)}
 .pill .sep{width:1px;height:14px;background:rgba(255,255,255,.18)}
+.pill [hidden]{display:none}
 .pill.idle .live{background:rgba(214,228,240,.45);box-shadow:0 0 0 3px rgba(214,228,240,.1)}
 .sim{font-size:13px;color:var(--ink-3);letter-spacing:.01em;text-shadow:0 1px 8px rgba(0,0,0,.6)}
 .sim[hidden]{display:none}
@@ -108,5 +109,7 @@ body{font-family:var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased
 .out{animation:slideout .2s ease-in both}
 @keyframes slidein{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
 @keyframes slideout{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-14px)}}
+
+body.render,body.render *{cursor:none}
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

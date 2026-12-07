@@ -1,4 +1,4 @@
-"""python -m ddd.batch --source <video> --model models/<name> [--out DIR]
+"""python -m ddd.batch --source <video> --model models/<name> [--out DIR] [--crop 4:3|none] [--crop-x 0..1]
 
 No server, no real-time pacing: every frame of the file, as fast as the thread caps allow.
 Timestamps are frame index / source fps. Writes the same session folder as the live app.
@@ -17,12 +17,13 @@ from .record import Recorder
 from .source import open_source
 
 
-def run(source_arg: str, model_arg: str, out: Path, smoothing=config.SmoothingConfig(), progress=True) -> Path:
+def run(source_arg: str, model_arg: str, out: Path, smoothing=config.SmoothingConfig(), progress=True,
+        crop: config.CropConfig | None = None) -> Path:
     cv2.setNumThreads(config.OPENCV_THREADS)
     src = open_source(source_arg)
     if src.kind != "file":
         raise SystemExit("batch mode needs a video file")
-    model = Model(model_arg)
+    model = Model(model_arg, crop)
     rec = Recorder(out, src, model, smoothing, mode="batch")
     proc = Processor(model, smoothing, rec)
     t0, n, infer_total = time.perf_counter(), 0, 0.0
@@ -50,8 +51,9 @@ def main(argv=None):
     ap.add_argument("--source", required=True, help="video file")
     ap.add_argument("--model", required=True, help="models/<name> (pair of .onnx + .json)")
     ap.add_argument("--out", type=Path, default=config.DEFAULT_OUT)
+    config.add_crop_args(ap)
     a = ap.parse_args(argv)
-    folder = run(a.source, a.model, a.out)
+    folder = run(a.source, a.model, a.out, crop=config.crop_from_args(a))
     print(folder)
 
 

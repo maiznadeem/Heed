@@ -20,6 +20,32 @@ LOG_EVENTS = 6
 
 
 @dataclass(frozen=True)
+class CropConfig:
+    """Crop the frame to the training aspect (4:3, full height) before the squash; `x` places the crop
+    horizontally (0 = left edge, 0.5 = centre, 1 = right edge). mode "none" squashes the full frame."""
+    mode: str = "4:3"           # "4:3" | "none"
+    x: float = 0.5
+
+    def __post_init__(self):
+        if self.mode not in ("4:3", "none"):
+            raise ValueError(f"crop mode must be '4:3' or 'none', not {self.mode!r}")
+        if not 0.0 <= self.x <= 1.0:
+            raise ValueError(f"crop x must be in 0..1, not {self.x}")
+
+    def rect(self, width: int, height: int) -> tuple[int, int, int, int]:
+        """-> (x, y, w, h) in source pixels. Frames already 4:3 or narrower are not cropped."""
+        if self.mode == "none" or width * 3 <= height * 4:
+            return 0, 0, width, height
+        w = round(height * 4 / 3)
+        return round((width - w) * self.x), 0, w, height
+
+    def describe(self, width: int, height: int) -> dict:
+        x, y, w, h = self.rect(width, height)
+        return {"mode": self.mode, "crop_x": self.x, "rect": [x, y, w, h], "source_size": [width, height],
+                "cropped": (w, h) != (width, height)}
+
+
+@dataclass(frozen=True)
 class SmoothingConfig:
     tau: float = 0.6            # seconds, time constant of the EMA over probabilities
     min_hold: float = 0.5       # seconds a new state must persist before it is shown
@@ -27,3 +53,13 @@ class SmoothingConfig:
 
     def to_dict(self):
         return asdict(self)
+
+
+def add_crop_args(ap) -> None:
+    ap.add_argument("--crop", choices=["4:3", "none"], default="4:3",
+                    help="crop the frame to 4:3 (full height) before the squash, or 'none' for the full frame")
+    ap.add_argument("--crop-x", type=float, default=0.5, help="horizontal crop position, 0 = left, 0.5 = centre, 1 = right")
+
+
+def crop_from_args(a) -> CropConfig:
+    return CropConfig(mode=a.crop, x=a.crop_x)

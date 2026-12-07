@@ -11,11 +11,11 @@ from .core import Processor
 log = logging.getLogger("ddd")
 
 
-def encode_jpeg(frame) -> bytes:
+def encode_jpeg(frame, quality: int = config.JPEG_QUALITY, max_width: int = config.JPEG_MAX_WIDTH) -> bytes:
     h, w = frame.shape[:2]
-    if w > config.JPEG_MAX_WIDTH:
-        frame = cv2.resize(frame, (config.JPEG_MAX_WIDTH, round(h * config.JPEG_MAX_WIDTH / w)), interpolation=cv2.INTER_AREA)
-    ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, config.JPEG_QUALITY])
+    if w > max_width:
+        frame = cv2.resize(frame, (max_width, round(h * max_width / w)), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise RuntimeError("JPEG encoding failed")
     return buf.tobytes()
@@ -44,6 +44,7 @@ class Pipeline(threading.Thread):
             self._resume.clear(); self._set_status("paused")
         else:
             self._resume.set(); self._set_status("running")
+        self.recorder.pause_mark(self.status)
         return self.status == "paused"
 
     def _set_status(self, s):

@@ -10,10 +10,11 @@ dependencies = [
   "opencv-python-headless",
   "numpy",
   "pillow",
+  "websockets",
 ]
 
 [dependency-groups]
-dev = ["pytest", "onnx"]
+dev = ["pytest", "onnx", "httpx"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,4 +1,5 @@
-"""python -m ddd --source <camera index | video path> --model models/<name> [--port 4873] [--out DIR] [--loop] [--no-browser]"""
+"""python -m ddd --source <camera index | video path> --model models/<name> [--port 4873] [--out DIR] [--loop] [--no-browser]
+                 [--crop 4:3|none] [--crop-x 0..1]"""
 import argparse
 import logging
 import signal
@@ -14,7 +15,7 @@ from . import config
 from .model import Model
 from .pipeline import Pipeline
 from .record import Recorder
-from .server import Hub, make_app
+from .server import Hub, make_app, make_hello
 from .source import open_source
 
 
@@ -37,17 +38,18 @@ def main(argv=None):
     ap.add_argument("--out", type=Path, default=config.DEFAULT_OUT)
     ap.add_argument("--loop", action="store_true", help="loop a video file")
     ap.add_argument("--no-browser", action="store_true")
+    config.add_crop_args(ap)
     a = ap.parse_args(argv)
+    if not 0 <= a.crop_x <= 1:
+        ap.error("--crop-x must be in 0..1")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     cv2.setNumThreads(config.OPENCV_THREADS)
 
     smoothing = config.SmoothingConfig()
     src = open_source(a.source)
-    model = Model(a.model)
+    model = Model(a.model, config.crop_from_args(a))
     rec = Recorder(a.out, src, model, smoothing, mode="live")
-    hub = Hub({"model": model.meta, "standin": model.standin, "labels": model.labels,
-               "source": {"name": src.name, "kind": src.kind, "fps": src.fps, "width": src.width, "height": src.height},
-               "config": {**smoothing.to_dict(), "timeline_seconds": config.TIMELINE_SECONDS, "log_events": config.LOG_EVENTS}})
+    hub = Hub(make_hello(model.meta, src.info(), smoothing.to_dict(), rec.session["crop"]))
     pipe = Pipeline(src, model, smoothing, rec, hub.publish, hub.set_status, loop_file=a.loop)
 
     port = free_port(a.port)
@@ -58,7 +60,7 @@ def main(argv=None):
         if not a.no_browser:
             threading.Timer(0.3, webbrowser.open, (url,)).start()
 
-    server = uvicorn.Server(uvicorn.Config(make_app(hub, pipe, ready), host="127.0.0.1", port=port,
+    server = uvicorn.Server(uvicorn.Config(make_app(hub, pipe, port, ready), host="127.0.0.1", port=port,
                                            log_level="warning", timeout_graceful_shutdown=2))
     # uvicorn shuts down on Ctrl+C / Ctrl+Break and then re-raises the signal; make both a KeyboardInterrupt
     # so the session is always finalised below instead of the process dying on the re-raised Ctrl+Break.

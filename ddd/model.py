@@ -11,11 +11,16 @@ from PIL import Image
 from . import config
 
 
-def preprocess(frame_bgr: np.ndarray, size: int) -> np.ndarray:
-    """BGR frame -> RGB -> squash to size x size (bilinear, no crop, no letterbox) -> float32 NCHW, 0..255.
+def preprocess(frame_bgr: np.ndarray, size: int, crop: config.CropConfig | None = None) -> np.ndarray:
+    """BGR frame -> crop to 4:3 (see CropConfig; None = no crop) -> RGB -> squash to size x size
+    (bilinear, no letterbox) -> float32 NCHW, 0..255.
 
-    Bilinear is Pillow's BILINEAR, the same resize the training export used for its parity check.
+    The model was trained on 4:3 photos squashed to a square, so a wide frame is cropped to 4:3 first and
+    then squashed the same way. Bilinear is Pillow's BILINEAR, the same resize the training export used.
     """
+    if crop is not None:
+        x, y, w, h = crop.rect(frame_bgr.shape[1], frame_bgr.shape[0])
+        frame_bgr = frame_bgr[y:y + h, x:x + w]
     rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
     small = np.asarray(Image.fromarray(rgb).resize((size, size), Image.BILINEAR), dtype=np.float32)
     return np.ascontiguousarray(small.transpose(2, 0, 1)[None])
@@ -46,8 +51,9 @@ def resolve(model_arg: str | Path) -> tuple[Path, Path]:
 
 
 class Model:
-    def __init__(self, model_arg: str | Path):
+    def __init__(self, model_arg: str | Path, crop: config.CropConfig | None = None):
         import onnxruntime as ort
+        self.crop = crop if crop is not None else config.CropConfig()
         self.onnx_path, self.json_path = resolve(model_arg)
         self.meta = json.loads(self.json_path.read_text(encoding="utf-8"))
         self.size = int(self.meta["size"])
@@ -74,7 +80,7 @@ class Model:
 
     def infer(self, frame_bgr: np.ndarray) -> tuple[np.ndarray, float]:
         """-> (probabilities from softmax(logits / temperature), inference milliseconds)."""
-        x = preprocess(frame_bgr, self.size)
+        x = preprocess(frame_bgr, self.size, self.crop)
         t0 = time.perf_counter()
         logits = self.session.run([self.output_name], {self.input_name: x})[0][0]
         ms = (time.perf_counter() - t0) * 1000

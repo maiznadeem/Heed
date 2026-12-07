@@ -1,9 +1,12 @@
 """FastAPI app: the page, and one WebSocket that carries each frame's JPEG with that frame's state.
 
 Wire format
-- text  {"type":"hello", ...}            on connect: model JSON, source, labels, config, last 60 s, last events
+- text  {"type":"hello", ...}            on connect: model JSON, source, labels, config, crop, last 60 s, last events
 - text  {"type":"status","status":...}   running | paused | ended | error
 - binary  [4-byte big-endian n][n bytes UTF-8 JSON state][JPEG of that exact frame]
+
+Only the page itself may connect: the Host header must be 127.0.0.1:<port> or localhost:<port> (DNS rebinding) and
+a WebSocket's Origin must be http://127.0.0.1:<port> or http://localhost:<port> (cross-site WebSocket hijacking).
 """
 import asyncio
 import json
@@ -42,6 +45,14 @@ class Client:
         return self.items.popleft()[0]
 
 
+def make_hello(meta: dict, source: dict, smoothing: dict, crop: dict) -> dict:
+    """The static part of hello. Built from the live objects, or from a session.json by the renderer."""
+    return {"model": meta, "standin": bool(meta.get("standin", False)), "labels": list(meta["labels"]),
+            "source": {k: source.get(k) for k in ("name", "kind", "fps", "width", "height")},
+            "crop": crop,
+            "config": {**smoothing, "timeline_seconds": config.TIMELINE_SECONDS, "log_events": config.LOG_EVENTS}}
+
+
 class Hub:
     def __init__(self, hello: dict):
         self.base_hello = hello
@@ -54,15 +65,30 @@ class Hub:
 
     # called from the pipeline thread
     def publish(self, state: dict, jpeg: bytes):
-        if self.loop is not None:
-            self.loop.call_soon_threadsafe(self._fanout, state, jpeg)
+        self._call(self._fanout, state, jpeg)
 
     def set_status(self, status: str):
-        if self.loop is not None:
-            self.loop.call_soon_threadsafe(self._status, status)
+        self._call(self._status, status)
+
+    def _call(self, fn, *args):
+        loop = self.loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(fn, *args)
+        except RuntimeError:   # the loop closed between the check and the call: the server is shutting down
+            pass
 
     # on the event loop
     def _fanout(self, state, jpeg):
+        self.track(state)
+        head = json.dumps(state, separators=(",", ":")).encode()
+        packet = struct.pack(">I", len(head)) + head + jpeg
+        for c in self.clients:
+            c.put(packet, keep=bool(state["event"]))
+
+    def track(self, state):
+        """Keep the last 60 s of shown-state segments and the last events for the next hello."""
         t = state["t"]
         if not self.segments or self.segments[-1][1] != state["shown"]:
             self.segments.append([t, state["shown"]])
@@ -71,10 +97,6 @@ class Hub:
         if state["event"]:
             self.events.append(state["event"])
         self.last_t = t
-        head = json.dumps(state, separators=(",", ":")).encode()
-        packet = struct.pack(">I", len(head)) + head + jpeg
-        for c in self.clients:
-            c.put(packet, keep=bool(state["event"]))
 
     def _status(self, status):
         self.status = status
@@ -91,7 +113,33 @@ class Hub:
             c.put(None, keep=True)
 
 
-def make_app(hub: Hub, pipeline, on_ready=None) -> FastAPI:
+class LocalOnly:
+    """ASGI middleware: refuse any HTTP request or WebSocket whose Host is not 127.0.0.1:<port> / localhost:<port>,
+    and any WebSocket whose Origin is not http://127.0.0.1:<port> / http://localhost:<port>.
+    WebSockets are refused before accept (close 1008; the client sees HTTP 403)."""
+    def __init__(self, app, port: int):
+        self.app = app
+        self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        self.origins = {f"http://{h}" for h in self.hosts}
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        ok = headers.get("host") in self.hosts
+        if scope["type"] == "websocket":
+            ok = ok and headers.get("origin") in self.origins
+            if not ok:
+                await receive()   # websocket.connect
+                return await send({"type": "websocket.close", "code": 1008, "reason": "origin or host not allowed"})
+        elif not ok:
+            await send({"type": "http.response.start", "status": 400,
+                        "headers": [(b"content-type", b"text/plain; charset=utf-8")]})
+            return await send({"type": "http.response.body", "body": b"Invalid host header"})
+        return await self.app(scope, receive, send)
+
+
+def make_app(hub: Hub, pipeline, port: int, on_ready=None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
         hub.loop = asyncio.get_running_loop()
@@ -142,4 +190,5 @@ def make_app(hub: Hub, pipeline, on_ready=None) -> FastAPI:
                 pass
 
     app.mount("/", StaticFiles(directory=config.WEB, html=True), name="web")
+    app.add_middleware(LocalOnly, port=port)
     return app
