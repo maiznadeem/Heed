@@ -1,0 +1,20 @@
+[project]
+name = "ddd"
+version = "0.1.0"
+description = "Distracted driver detector: live ONNX classification of a driver camera or video, with a filmed interface"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi",
+  "uvicorn[standard]",
+  "onnxruntime",
+  "opencv-python-headless",
+  "numpy",
+  "pillow",
+]
+
+[dependency-groups]
+dev = ["pytest", "onnx"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

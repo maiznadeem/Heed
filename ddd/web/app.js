@@ -1,0 +1,237 @@
+// Distracted driver detector page. Everything on screen comes from the server's messages:
+// hello (model, source, last 60 s, last events), status, and per frame [state JSON + that frame's JPEG].
+'use strict';
+
+const COLORS = ['var(--safe)', 'var(--phone)', 'var(--phone)', 'var(--phone)', 'var(--phone)',
+  'var(--radio)', 'var(--drink)', 'var(--reach)', 'var(--hair-c)', 'var(--passenger)'];
+const SHORT = ['Safe', 'Texting, R', 'Phone, R', 'Texting, L', 'Phone, L', 'Radio', 'Drinking', 'Reaching', 'Hair, makeup', 'Passenger'];
+const NOT_SURE = -1, UNSURE_COLOR = 'var(--unsure)', UNSURE_LABEL = 'Not sure';
+const AGE_OPACITY = [1, .8, .62, .46, .32, .2];
+
+const $ = id => document.getElementById(id);
+const fmt = s => { s = Math.max(0, Math.floor(s)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
+const f2 = p => p.toFixed(2);
+
+let labels = [], windowSec = 60, logMax = 6;
+const color = i => i === NOT_SURE ? UNSURE_COLOR : COLORS[i];
+const label = i => i === NOT_SURE ? UNSURE_LABEL : labels[i];
+const short = i => i === NOT_SURE ? UNSURE_LABEL : SHORT[i];
+
+/* ---------------- class stack ---------------- */
+function buildStack() {
+  const st = $('stack'); st.textContent = '';
+  labels.forEach((name, k) => {
+    const d = document.createElement('div'); d.className = 'cls'; d.style.setProperty('--c', COLORS[k]);
+    d.innerHTML = `<span class="n"></span><span class="p mono">0.00</span><div class="b"><i style="width:.5%"></i></div>`;
+    d.querySelector('.n').textContent = name;
+    st.appendChild(d);
+  });
+}
+
+/* ---------------- footage canvas ---------------- */
+const canvas = $('frame'), ctx = canvas.getContext('2d');
+let sourceKey = null, needFade = true;
+function crossFadeFromCurrent() {
+  const old = document.createElement('canvas'); old.width = canvas.width; old.height = canvas.height; old.className = 'old';
+  old.getContext('2d').drawImage(canvas, 0, 0);
+  $('footage').appendChild(old);
+  requestAnimationFrame(() => requestAnimationFrame(() => { old.style.opacity = 0; }));
+  setTimeout(() => old.remove(), 320);
+}
+function drawFrame(bmp) {
+  if (needFade) { crossFadeFromCurrent(); needFade = false; }
+  const W = canvas.width, H = canvas.height, s = Math.max(W / bmp.width, H / bmp.height);  // cover fit
+  const w = bmp.width * s, h = bmp.height * s;
+  ctx.drawImage(bmp, (W - w) / 2, (H - h) / 2, w, h);
+}
+
+/* ---------------- hero ---------------- */
+function swapText(container, text) {
+  const old = container.querySelector('.item:not(.out)');
+  const n = document.createElement('div'); n.className = 'item' + (old ? ' in' : ''); n.textContent = text; container.appendChild(n);
+  if (old) { old.classList.add('out'); setTimeout(() => old.remove(), 210); }
+}
+
+/* ---------------- log ---------------- */
+let events = [];   // newest first, at most logMax
+function logRow(ev, animate) {
+  const r = document.createElement('div');
+  r.className = 'row glass' + (animate ? ' enter' : '');
+  r.addEventListener('animationend', () => r.classList.remove('enter'));
+  r.innerHTML = `<span class="mono"></span><span class="dot"></span><span></span><span class="mono r"></span>`;
+  r.children[0].textContent = fmt(ev.t);
+  r.children[1].style.setProperty('--c', color(ev.class));
+  r.children[2].textContent = label(ev.class);
+  r.children[3].textContent = f2(ev.conf);
+  return r;
+}
+function ageLog() {   // brightness strictly follows age; only the newest row may still be entering
+  [...$('log').children].forEach((r, k) => {
+    r.style.opacity = AGE_OPACITY[k] ?? 0;
+    if (k > 0) r.classList.remove('enter');
+  });
+}
+function rebuildLog() {
+  const log = $('log'); log.textContent = '';
+  events.forEach(ev => log.appendChild(logRow(ev, false)));
+  ageLog();
+}
+function pushEvent(ev) {
+  events.unshift(ev); events.length = Math.min(events.length, logMax);
+  const log = $('log'); log.prepend(logRow(ev, true));
+  while (log.children.length > logMax) log.lastElementChild.remove();
+  ageLog();
+}
+
+/* ---------------- ribbon (timeline) ---------------- */
+const ribbon = $('ribbon'), ticks = $('ticks');
+let history = [];   // [{t0, cls}] built only from server messages
+let segEls = new Map(), tickEls = new Map();
+function resetRibbon() { ribbon.textContent = ''; ticks.textContent = ''; segEls = new Map(); tickEls = new Map(); }
+function drawRibbon(now) {
+  const W = ribbon.clientWidth, pps = W / windowSec, from = now - windowSec;
+  history.forEach((s, k) => {
+    const end = k < history.length - 1 ? history[k + 1].t0 : now;
+    let el = segEls.get(s);
+    if (end < from) { if (el) { el.remove(); segEls.delete(s); } return; }
+    if (!el) {
+      el = document.createElement('div'); el.className = 'seg' + (s.cls === NOT_SURE ? ' unsure' : '');
+      el.style.setProperty('--c', color(s.cls)); el.innerHTML = '<span></span>'; ribbon.appendChild(el); segEls.set(s, el);
+    }
+    const x0 = (s.t0 - from) * pps, x1 = (end - from) * pps;
+    el.style.left = x0 + 'px'; el.style.width = Math.max(0, x1 - x0) + 'px';
+    const vis = x1 - Math.max(0, x0), full = label(s.cls), sh = short(s.cls);
+    const txt = vis > full.length * 7.6 + 24 ? full : vis > sh.length * 7.6 + 24 ? sh : '';
+    if (el.firstChild.textContent !== txt) el.firstChild.textContent = txt;
+    el.firstChild.style.marginLeft = Math.max(0, -x0) + 'px';
+  });
+  while (history.length > 2 && history[1].t0 < from - 5) { const s = history.shift(); const el = segEls.get(s); if (el) { el.remove(); segEls.delete(s); } }
+  const seen = new Set();
+  for (let t = Math.ceil(from / 10) * 10; t <= now; t += 10) {
+    if (t < 0) continue;
+    seen.add(t);
+    let e = tickEls.get(t);
+    if (!e) {
+      const i = document.createElement('i'), s = document.createElement('span'); s.className = 'mono'; s.textContent = fmt(t);
+      ticks.append(i, s); e = [i, s]; tickEls.set(t, e);
+    }
+    const x = (t - from) * pps; e[0].style.left = x + 'px'; e[1].style.left = x + 'px';
+    e[1].style.opacity = (x < 24 || x > W - 40) ? 0 : 1;
+  }
+  tickEls.forEach((e, t) => { if (!seen.has(t)) { e.forEach(n => n.remove()); tickEls.delete(t); } });
+}
+
+/* ---------------- one frame's state -> screen ---------------- */
+let shownCls = null, live = false, status = 'running', fpsText = '';
+const stackEls = () => [...$('stack').children];
+function applyState(s) {
+  for (const ev of pendingEvents.splice(0)) {
+    if (events.length && ev.t <= events[0].t) continue;   // already in the hello snapshot
+    if (!history.length || history[history.length - 1].cls !== ev.class) history.push({t0: ev.t, cls: ev.class});
+    pushEvent(ev);
+  }
+  if (!history.length) history.push({t0: s.since_t, cls: s.shown});
+
+  fpsText = s.fps.toFixed(1) + ' fps';
+  renderPill();
+  $('clock').textContent = fmt(s.t);
+
+  const i = s.shown, c = color(i);
+  if (shownCls !== i) {
+    shownCls = i;
+    swapText($('name'), label(i));
+    $('sinceDot').style.setProperty('--c', c);
+    $('fill').style.setProperty('--c', c);
+    stackEls().forEach((el, k) => el.classList.toggle('on', k === i));
+  }
+  $('since').textContent = fmt(s.since_t);
+  $('num').textContent = f2(s.shown_conf);
+  $('fill').style.width = (s.shown_conf * 100) + '%';
+  stackEls().forEach((el, k) => {
+    el.querySelector('i').style.width = Math.max(.5, s.probs[k] * 100) + '%';
+    el.querySelector('.p').textContent = f2(s.probs[k]);
+  });
+  drawRibbon(s.t);
+
+  // for verification: the state of the frame that is on the canvas right now
+  const st = $('stage').dataset; st.i = s.i; st.t = s.t; st.srcFrame = s.src_frame; st.shown = s.shown; st.shownConf = s.shown_conf;
+  window.__ddd = {drawn: s, shownText: $('num').textContent};
+}
+
+function renderPill() {
+  const word = !live ? 'Disconnected' : status === 'paused' ? 'Paused' : status === 'ended' ? 'Ended' : status === 'error' ? 'Error' : fpsText;
+  $('fps').textContent = word;
+  $('pill').classList.toggle('idle', !live || status !== 'running');
+  $('stage').classList.toggle('stale', !live);
+}
+
+/* ---------------- transport ---------------- */
+let ws = null, pending = null, busy = false, retry = 500;
+const pendingEvents = [];
+
+function onHello(h) {
+  labels = h.labels; windowSec = h.config.timeline_seconds; logMax = h.config.log_events;
+  const key = h.source.name + '|' + h.model.model;
+  if (key !== sourceKey) { needFade = true; sourceKey = key; }
+  $('src').textContent = h.source.name;
+  $('model').textContent = h.model.model;
+  $('standin').hidden = !h.standin;
+  status = h.status;
+  buildStack(); shownCls = null;
+  history = h.timeline.map(([t0, cls]) => ({t0, cls}));
+  resetRibbon();
+  events = h.events.slice(-logMax).reverse();
+  rebuildLog();
+  pendingEvents.length = 0; pending = null;
+  fpsText = '';
+  renderPill();
+  if (h.last_t != null) { $('clock').textContent = fmt(h.last_t); drawRibbon(h.last_t); }
+}
+
+async function pump() {
+  if (busy) return;
+  busy = true;
+  try {
+    while (pending) {
+      const p = pending; pending = null;
+      const bmp = await createImageBitmap(p.blob);
+      await new Promise(r => requestAnimationFrame(r));
+      drawFrame(bmp); applyState(p.state);   // the picture and its numbers land in the same paint
+      bmp.close();
+    }
+  } finally { busy = false; }
+}
+
+function onFrame(buf) {
+  const n = new DataView(buf).getUint32(0);
+  const state = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, n)));
+  if (state.event) pendingEvents.push(state.event);   // never lost even if this picture is skipped for a newer one
+  pending = {state, blob: new Blob([new Uint8Array(buf, 4 + n)], {type: 'image/jpeg'})};
+  pump();
+}
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => { live = true; retry = 500; };
+  ws.onmessage = m => {
+    if (typeof m.data !== 'string') return onFrame(m.data);
+    const msg = JSON.parse(m.data);
+    if (msg.type === 'hello') onHello(msg);
+    else if (msg.type === 'status') { status = msg.status; renderPill(); }
+  };
+  ws.onclose = () => {
+    live = false; pending = null; renderPill();
+    setTimeout(connect, retry); retry = Math.min(retry * 2, 4000);
+  };
+}
+
+/* ---------------- stage, keys ---------------- */
+function fit() { const k = Math.min(innerWidth / 1920, innerHeight / 1080); $('stage').style.transform = `translate(-50%,-50%) scale(${k})`; }
+addEventListener('resize', fit); fit();
+addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); if (ws && ws.readyState === 1) ws.send(JSON.stringify({cmd: 'pause'})); }
+  else if (e.code === 'KeyF') { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
+});
+renderPill();
+connect();

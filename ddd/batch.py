@@ -1,0 +1,59 @@
+"""python -m ddd.batch --source <video> --model models/<name> [--out DIR]
+
+No server, no real-time pacing: every frame of the file, as fast as the thread caps allow.
+Timestamps are frame index / source fps. Writes the same session folder as the live app.
+"""
+import argparse
+import sys
+import time
+from pathlib import Path
+
+import cv2
+
+from . import config
+from .core import Processor
+from .model import Model
+from .record import Recorder
+from .source import open_source
+
+
+def run(source_arg: str, model_arg: str, out: Path, smoothing=config.SmoothingConfig(), progress=True) -> Path:
+    cv2.setNumThreads(config.OPENCV_THREADS)
+    src = open_source(source_arg)
+    if src.kind != "file":
+        raise SystemExit("batch mode needs a video file")
+    model = Model(model_arg)
+    rec = Recorder(out, src, model, smoothing, mode="batch")
+    proc = Processor(model, smoothing, rec)
+    t0, n, infer_total = time.perf_counter(), 0, 0.0
+    try:
+        while True:
+            ok, frame = src.cap.read()
+            if not ok:
+                break
+            state = proc.step(frame, n / src.fps, n)
+            infer_total += state["infer_ms"]
+            n += 1
+            if progress and n % 300 == 0:
+                print(f"  {n} frames", file=sys.stderr)
+    finally:
+        src.release()
+        wall = time.perf_counter() - t0
+        folder = rec.close(frames_read=n, wall_seconds=round(wall, 3),
+                           mean_processing_fps=round(n / wall, 2) if wall else None,
+                           mean_infer_ms=round(infer_total / n, 3) if n else None)
+    return folder
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="python -m ddd.batch", description=__doc__.splitlines()[0])
+    ap.add_argument("--source", required=True, help="video file")
+    ap.add_argument("--model", required=True, help="models/<name> (pair of .onnx + .json)")
+    ap.add_argument("--out", type=Path, default=config.DEFAULT_OUT)
+    a = ap.parse_args(argv)
+    folder = run(a.source, a.model, a.out)
+    print(folder)
+
+
+if __name__ == "__main__":
+    main()
