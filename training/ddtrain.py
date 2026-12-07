@@ -1,0 +1,658 @@
+"""Distracted driver: an honest retrain that wastes no time. One file: prepare, train, score, export.
+
+Honest: folds are split by driver, so every score is on drivers the model never saw. The epoch count is
+fixed and the last weights are used, so the held-out drivers never choose anything.
+
+Fast: every JPEG is decoded once (all CPU threads, straight to half size) into one uint8 tensor that lives on the GPU. There is no
+data loader: batches are indexed out of that tensor and augmented on the GPU. Folds run in parallel, one
+process per GPU. Training starts at low resolution and ends at full resolution. Nothing waits on the CPU.
+
+    python ddtrain.py --models b0            # the full run for one model
+    python ddtrain.py --models b0 --smoke    # a tiny end-to-end check
+"""
+import argparse
+import copy
+import glob
+import hashlib
+import io
+import json
+import math
+import os
+import random
+import subprocess
+import sys
+import threading
+import time
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+CLASSES = ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"]
+LABELS = ["Safe driving", "Texting, right hand", "On the phone, right hand", "Texting, left hand",
+          "On the phone, left hand", "Operating the radio", "Drinking", "Reaching behind",
+          "Hair and makeup", "Talking to passenger"]
+MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
+ARCH = {
+    # GPU-efficient small backbones (plain convolutions, no depthwise): raced against B0 with --race
+    "r18": dict(timm="resnet18.a1_in1k", size=224, bs=128, lr=2e-3, drop=0.2, drop_path=0.05),
+    "r34": dict(timm="resnet34.a1_in1k", size=224, bs=128, lr=2e-3, drop=0.2, drop_path=0.05),
+    "reg": dict(timm="regnety_016.tv2_in1k", size=224, bs=128, lr=2e-3, drop=0.2, drop_path=0.05),
+    "cnxn": dict(timm="convnext_nano.in12k_ft_in1k", size=224, bs=128, lr=6e-4, drop=0.0, drop_path=0.1),
+    "b0": dict(timm="efficientnet_b0", size=224, bs=128, lr=2e-3, drop=0.2, drop_path=0.1),    # small, for live video
+    "b3": dict(timm="efficientnet_b3", size=256, bs=64, lr=1.2e-3, drop=0.3, drop_path=0.2),   # the 2024 backbone
+    "cnx": dict(timm="convnext_small.in12k_ft_in1k", size=256, bs=48, lr=3e-4, drop=0.0, drop_path=0.2),
+}
+PROBE = {   # frozen general-purpose backbones: nothing in them is trained, only one linear layer on top
+    "dinos": dict(timm="vit_small_patch14_dinov2.lvd142m", size=224),
+    "dinob": dict(timm="vit_base_patch14_dinov2.lvd142m", size=224),
+    "clip": dict(timm="vit_base_patch16_clip_224.openai", size=224),
+}
+SHM = os.environ.get("DD_SHM", "/dev/shm/dd")   # RAM disk shared by the processes (main() falls back to /tmp)
+OUT = "/kaggle/working"
+BASELINE_2024 = dict(seconds=30330, what="2024 notebook: 5 folds x 10 epochs of B3 at 256 px, split by image, "
+                     "one P100, including test-set inference", source="its Kaggle run page: 8h 25m 30s")
+
+
+def variant(key):
+    """'r18:epochs=8+lr=1e-3' -> (the model's settings with overrides, run-setting overrides)."""
+    name, _, opts = key.partition(":")
+    arch, cfg = dict(ARCH[name]), {}
+    for k, v in (kv.split("=") for kv in opts.split("+") if kv):
+        if k in arch:
+            arch[k] = type(arch[k])(v)
+        else:
+            cfg[k] = float(v) if "." in v or "e" in v else int(v)
+    return arch, cfg
+
+
+# ---------------------------------------------------------------- prepare: decode once, split by driver
+
+def store_px(arch):
+    """Side of the stored square. 240 lets libjpeg decode a 640x480 photo straight to half size."""
+    return 240 if arch["size"] <= 224 else 256
+
+
+def decode_all(paths, store, out):
+    """Every JPEG -> uint8 [3, store, store] (RGB), written straight into the shared array `out`.
+    Threads, not processes: PIL releases the GIL while it reads and decodes, and nothing is copied between
+    processes. draft() makes libjpeg decode at half size when that is still at least `store` pixels.
+    (Measured: nvjpeg through torchvision managed 182 images/s here; this path is CPU-parallel instead.)"""
+    from concurrent.futures import ThreadPoolExecutor
+    from PIL import Image
+
+    def one(i):
+        t0 = time.perf_counter()
+        with open(paths[i], "rb") as fh:
+            raw = fh.read()
+        t1 = time.perf_counter()
+        im = Image.open(io.BytesIO(raw))
+        im.draft("RGB", (store, store))
+        out[i] = np.asarray(im.convert("RGB").resize((store, store), Image.BILINEAR)).transpose(2, 0, 1)
+        return t1 - t0, time.perf_counter() - t1
+    with ThreadPoolExecutor(32) as pool:
+        spent = np.array(list(pool.map(one, range(len(paths))))).sum(0)
+    return float(spent[0]), float(spent[1])
+
+
+def prepare(cfg, store):
+    import pandas as pd
+    from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
+    hits = glob.glob("/kaggle/input/**/driver_imgs_list.csv", recursive=True)
+    assert hits, "Competition data not attached (state-farm-distracted-driver-detection)."
+    root = os.path.dirname(hits[0])
+    df = pd.read_csv(hits[0])
+    if cfg["smoke"]:
+        df = df.groupby("subject", group_keys=False).sample(n=24, random_state=cfg["seed"])
+    df = df.reset_index(drop=True)
+    df["path"] = root + "/imgs/train/" + df["classname"] + "/" + df["img"]
+    df["y"] = df["classname"].map({c: i for i, c in enumerate(CLASSES)})
+    t = time.time()
+    x = np.lib.format.open_memmap(f"{SHM}/x{store}.npy", mode="w+", dtype=np.uint8, shape=(len(df), 3, store, store))
+    read_s, decode_s = decode_all(df["path"].tolist(), store, x)
+    x.flush()
+    del x
+    wall = time.time() - t
+    np.save(SHM + "/y.npy", df["y"].values.astype(np.int64))
+    splits, held = {}, {}
+    sgkf = StratifiedGroupKFold(n_splits=cfg["folds"], shuffle=True, random_state=cfg["seed"])
+    for f, (tr, va) in enumerate(sgkf.split(df, df["y"], groups=df["subject"])):
+        held[f"cv{f}"] = sorted(df["subject"].iloc[va].unique())
+        assert not set(held[f"cv{f}"]) & set(df["subject"].iloc[tr]), "driver leak"
+        splits[f"cv{f}_tr"], splits[f"cv{f}_va"] = tr, va
+    # The 2024 split: StratifiedKFold on `subject`, so every driver is on both sides. One fold shows the inflation.
+    tr, va = next(StratifiedKFold(n_splits=cfg["folds"], shuffle=True, random_state=cfg["seed"]).split(df, df["subject"]))
+    splits["img0_tr"], splits["img0_va"] = tr, va
+    splits["final_tr"], splits["final_va"] = np.arange(len(df)), np.arange(0)
+    np.savez(SHM + "/splits.npz", **splits)
+    json.dump(cfg, open(SHM + "/cfg.json", "w"))
+    open(f"{SHM}/ready{store}", "w").close()                 # the waiting training processes start now
+    print(f"prepared {len(df)} images of {df['subject'].nunique()} drivers at {store} px in {wall:.1f}s "
+          f"({len(df) / wall:.0f} img/s; thread-seconds: read {read_s:.0f}, decode {decode_s:.0f})", flush=True)
+    return df, held, dict(seconds=round(wall, 1), store_px=store, images_per_second=round(len(df) / wall),
+                          read_thread_seconds=round(read_s, 1), decode_thread_seconds=round(decode_s, 1))
+
+
+# ---------------------------------------------------------------- train: everything on the GPU
+
+def gpu_augment(x, size, mean, std):
+    """uint8 [B,3,S,S] on the GPU -> normalised float [B,3,size,size], channels-last. No horizontal flip:
+    left-hand and right-hand classes are defined by which side the camera is on."""
+    b, dev = x.shape[0], x.device
+    x = x.float()
+    if size != x.shape[-1]:
+        x = F.interpolate(x, size=(size, size), mode="bilinear", antialias=True)
+    rnd = lambda *shape: torch.rand(*shape, device=dev)                      # noqa: E731
+    ang = (rnd(b) * 2 - 1) * math.radians(8)
+    scale = 0.85 + 0.30 * rnd(b)
+    cos, sin = torch.cos(ang) / scale, torch.sin(ang) / scale
+    theta = torch.stack([torch.stack([cos, -sin, (rnd(b) * 2 - 1) * 0.16], 1),
+                         torch.stack([sin, cos, (rnd(b) * 2 - 1) * 0.16], 1)], 1)
+    x = F.grid_sample(x, F.affine_grid(theta, (b, 3, size, size), align_corners=False), mode="bilinear",
+                      padding_mode="zeros", align_corners=False)
+    jit = lambda: (1 + (rnd(b, 1, 1, 1) * 2 - 1) * 0.35)                      # noqa: E731
+    x = x * jit()                                                             # brightness
+    mid = x.mean((1, 2, 3), keepdim=True)
+    x = (x - mid) * jit() + mid                                               # contrast
+    gray = (x * torch.tensor([0.299, 0.587, 0.114], device=dev).view(1, 3, 1, 1)).sum(1, keepdim=True)
+    x = (x - gray) * jit() + gray                                             # saturation
+    x = torch.where(rnd(b, 1, 1, 1) < 0.05, gray.expand_as(x), x).clamp_(0, 255)
+    x = (x - mean) / std
+    area = (0.02 + 0.10 * rnd(b)) * size * size                               # random erasing, one box per image
+    ratio = torch.exp(math.log(0.3) + rnd(b) * (math.log(3.3) - math.log(0.3)))
+    h, w = (area * ratio).sqrt().clamp(1, size), (area / ratio).sqrt().clamp(1, size)
+    top, left = rnd(b) * (size - h), rnd(b) * (size - w)
+    ys = torch.arange(size, device=dev).view(1, size, 1)
+    xs = torch.arange(size, device=dev).view(1, 1, size)
+    box = ((ys >= top.view(b, 1, 1)) & (ys < (top + h).view(b, 1, 1)) & (xs >= left.view(b, 1, 1))
+           & (xs < (left + w).view(b, 1, 1)) & (rnd(b, 1, 1) < 0.25))
+    return x.masked_fill(box.unsqueeze(1), 0.0).contiguous(memory_format=torch.channels_last)
+
+
+class Ema:
+    """Running average of the weights; it is what gets scored and shipped. One fused update per step."""
+    def __init__(self, model, total_steps):
+        self.module = copy.deepcopy(model).eval().requires_grad_(False)
+        self.decay, self.n = 1 - 1 / max(8.0, 0.04 * total_steps), 0          # horizon: 4% of the run
+        floats = lambda m: [t for t in list(m.parameters()) + list(m.buffers()) if t.is_floating_point()]  # noqa: E731
+        self.avg, self.src = floats(self.module), floats(model)
+
+    @torch.no_grad()
+    def update(self):
+        self.n += 1
+        w = 1 - min(self.decay, (1 + self.n) / (10 + self.n))
+        torch._foreach_lerp_(self.avg, self.src, w)
+
+
+def resolutions(final, epochs, start):
+    """Low resolution first, the final two epochs at full size."""
+    if epochs < 3 or start >= 1:
+        return [final] * epochs
+    ramp = [start + (1 - start) * e / (epochs - 2) for e in range(epochs - 1)] + [1.0]
+    return [max(64, int(round(final * r / 32)) * 32) for r in ramp]
+
+
+@torch.no_grad()
+def predict(model, x_all, idx, size, mean, std):
+    model.eval()
+    out = []
+    for s in range(0, len(idx), 512):
+        x = x_all[idx[s:s + 512]].float()
+        if size != x.shape[-1]:
+            x = F.interpolate(x, size=(size, size), mode="bilinear", antialias=True)
+        x = ((x - mean) / std).contiguous(memory_format=torch.channels_last)
+        with torch.autocast("cuda", dtype=torch.float16):
+            out.append(model(x).float())
+    return torch.cat(out).cpu()
+
+
+def fit(arch, cfg, x_all, y_all, tr, va, tag, seed, dev):
+    import timm
+    from timm.data import Mixup
+    from timm.loss import SoftTargetCrossEntropy
+    random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
+    started = time.time()
+    model = timm.create_model(arch["timm"], pretrained=True, num_classes=10, drop_rate=arch["drop"],
+                              drop_path_rate=arch["drop_path"]).to(dev).to(memory_format=torch.channels_last)
+    bs = cfg["bs"] or arch["bs"]
+    steps = len(tr) // bs
+    opt = torch.optim.AdamW(model.parameters(), lr=arch["lr"], weight_decay=1e-2, fused=True)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=arch["lr"], total_steps=cfg["epochs"] * steps, pct_start=0.15)
+    scaler = torch.amp.GradScaler("cuda")
+    ema = Ema(model, cfg["epochs"] * steps)
+    mix = Mixup(mixup_alpha=0.2, cutmix_alpha=1.0, prob=cfg["mix_prob"], switch_prob=0.5, label_smoothing=0.1,
+                num_classes=10)
+    crit = SoftTargetCrossEntropy()
+    mean = torch.tensor(MEAN, device=dev).view(1, 3, 1, 1) * 255
+    std = torch.tensor(STD, device=dev).view(1, 3, 1, 1) * 255
+    log = []
+    for ep, size in enumerate(resolutions(arch["size"], cfg["epochs"], cfg["start_res"])):
+        model.train()
+        t, total = time.time(), torch.zeros((), device=dev)
+        perm = tr[torch.randperm(len(tr), device=dev)]
+        for i in range(steps):
+            idx = perm[i * bs:(i + 1) * bs]
+            with torch.no_grad():
+                x = gpu_augment(x_all[idx], size, mean, std)
+            x, soft = mix(x, y_all[idx])
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast("cuda", dtype=torch.float16):
+                loss = crit(model(x), soft)
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+            nn.utils.clip_grad_norm_(model.parameters(), 2.0)
+            scaler.step(opt); scaler.update(); sched.step()                  # the schedule moves every batch
+            ema.update()
+            total += loss.detach()                                           # no .item() here: that would wait on the GPU
+        torch.cuda.synchronize(dev)                                          # once per epoch, so the timing is true
+        sec = time.time() - t
+        row = dict(epoch=ep + 1, px=size, train_loss=round(total.item() / steps, 4), seconds=round(sec, 1),
+                   images_per_second=round(steps * bs / sec))
+        if cfg["watch"] and len(va):                                         # watching costs time; off by default
+            row["val_acc"] = round(float((predict(ema.module, x_all, va, arch["size"], mean, std).argmax(1)
+                                          == y_all[va].cpu()).float().mean()), 4)
+        log.append(row); print(tag, row, flush=True)
+    logits = predict(ema.module, x_all, va, arch["size"], mean, std) if len(va) else None
+    return dict(logits=logits, log=log, t_start=started, t_end=time.time(),
+                state={k: v.cpu() for k, v in ema.module.state_dict().items()} if tag.endswith("final") else None)
+
+
+def worker(a):
+    """One process per GPU: load the shared tensor onto this GPU, then run its jobs one after another."""
+    arch, over = variant(a.model)
+    torch.backends.cudnn.benchmark = bool(over.get("bench", 0))             # measured per run, not assumed
+    torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = True
+    dev = torch.device(f"cuda:{a.gpu}")
+    import timm  # noqa: F401 - imported, and CUDA started, while the main process is still decoding
+    torch.zeros(1, device=dev)
+    while not os.path.exists(f"{SHM}/ready{store_px(arch)}"):
+        time.sleep(0.05)
+    cfg = {**json.load(open(SHM + "/cfg.json")), **over}
+    disk = np.load(f"{SHM}/x{store_px(arch)}.npy", mmap_mode="r")
+    x_all = torch.empty(disk.shape, dtype=torch.uint8, device=dev)
+    for s in range(0, len(disk), 4096):
+        x_all[s:s + 4096] = torch.from_numpy(np.array(disk[s:s + 4096])).to(dev)
+    y_all = torch.from_numpy(np.load(SHM + "/y.npy")).to(dev)
+    splits = np.load(SHM + "/splits.npz")
+    for n, job in enumerate(a.jobs.split(",")):
+        tr, va = (torch.from_numpy(splits[f"{job}_{k}"]).to(dev) for k in ("tr", "va"))
+        res = fit(arch, cfg, x_all, y_all, tr, va, f"{a.model} gpu{a.gpu} {job}", cfg["seed"] + 17 * n + a.gpu, dev)
+        torch.save(res, f"{SHM}/out/{a.model}_{job}.pt")
+
+
+def plan(jobs, gpus):
+    """Cross-validation folds first, spread over the GPUs; the extra jobs fill the shorter queue."""
+    queues = [[] for _ in range(gpus)]
+    for i, j in enumerate(j for j in jobs if j.startswith("cv")):
+        queues[i % gpus].append(j)
+    for j in (j for j in jobs if not j.startswith("cv")):
+        min(queues, key=len).append(j)
+    return queues
+
+
+def launch(key, gpu, jobs):
+    """Start one training process. It imports and starts CUDA at once, then waits for the frames to be ready."""
+    return subprocess.Popen([sys.executable, os.path.abspath(__file__), "--worker", "--gpu", str(gpu), "--model", key,
+                             "--jobs", ",".join(jobs)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def wait(procs):
+    def pump(p):
+        for line in p.stdout:
+            if "UserWarning" not in line and "warnings.warn" not in line and line.strip():
+                print(line.rstrip(), flush=True)
+    threads = [threading.Thread(target=pump, args=(p,)) for p in procs]
+    [t.start() for t in threads]; [t.join() for t in threads]
+    assert all(p.wait() == 0 for p in procs), "a training process failed (see its output above)"
+
+
+# ---------------------------------------------------------------- score and export
+
+def softmax(z):
+    z = z - z.max(1, keepdims=True)
+    e = np.exp(z)
+    return e / e.sum(1, keepdims=True)
+
+
+def temperature(logits, y):
+    lt = torch.zeros(1, requires_grad=True)
+    z, t = torch.tensor(logits), torch.tensor(y)
+    opt = torch.optim.LBFGS([lt], lr=0.1, max_iter=100)
+
+    def closure():
+        opt.zero_grad()
+        loss = F.cross_entropy(z / lt.exp(), t)
+        loss.backward()
+        return loss
+    opt.step(closure)
+    return float(lt.detach().exp())
+
+
+def report(logits, y, temp=1.0):
+    from sklearn.metrics import accuracy_score, confusion_matrix, log_loss, precision_recall_fscore_support
+    p = softmax(logits / temp)
+    pred = p.argmax(1)
+    pr, rc, f1, sup = precision_recall_fscore_support(y, pred, labels=list(range(10)), zero_division=0)
+    return dict(
+        n=int(len(y)), accuracy=round(float(accuracy_score(y, pred)), 4), macro_f1=round(float(f1.mean()), 4),
+        log_loss=round(float(log_loss(y, p, labels=list(range(10)))), 4),
+        per_class=[dict(cls=CLASSES[i], label=LABELS[i], precision=round(float(pr[i]), 4), recall=round(float(rc[i]), 4),
+                        f1=round(float(f1[i]), 4), support=int(sup[i])) for i in range(10)],
+        confusion=confusion_matrix(y, pred, labels=list(range(10))).tolist())   # rows = truth, columns = predicted
+
+
+def need_onnx():
+    try:
+        import onnxruntime  # noqa: F401
+    except ImportError:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "onnx", "onnxruntime"])
+
+
+# ---------------------------------------------------------------- probe: frozen backbone, one trained layer
+
+class Features(nn.Module):
+    """Frozen backbone. Input: float RGB 0..255, size x size. Output: class token + mean of the patch tokens."""
+    def __init__(self, name, size, pretrained=True):
+        super().__init__()
+        import timm
+        self.net = timm.create_model(name, pretrained=pretrained, num_classes=0, img_size=size)
+        pc = self.net.pretrained_cfg
+        self.register_buffer("mean", torch.tensor(pc["mean"]).view(1, 3, 1, 1) * 255)
+        self.register_buffer("std", torch.tensor(pc["std"]).view(1, 3, 1, 1) * 255)
+
+    def forward(self, x):
+        t = self.net.forward_features((x - self.mean) / self.std)
+        return torch.cat([t[:, 0], t[:, self.net.num_prefix_tokens:].mean(1)], 1)
+
+
+class ProbeDeploy(nn.Module):
+    def __init__(self, feats, w, b):
+        super().__init__()
+        self.feats, self.head = feats, nn.Linear(w.shape[0], w.shape[1])
+        self.head.weight.data, self.head.bias.data = w.t().contiguous(), b
+
+    def forward(self, x):
+        return self.head(self.feats(x))
+
+
+@torch.no_grad()
+def extract(feats, store, size, dev):
+    """One forward pass over every frame. Frozen weights, so this is done once for all folds (no leak:
+    nothing is fitted here)."""
+    disk = np.load(f"{SHM}/x{store}.npy", mmap_mode="r")
+    out = []
+    for s in range(0, len(disk), 256):
+        x = torch.from_numpy(np.array(disk[s:s + 256])).to(dev).float()
+        x = F.interpolate(x, size=(size, size), mode="bilinear", antialias=True)
+        with torch.autocast("cuda", dtype=torch.float16):
+            out.append(feats(x).float())
+    return torch.cat(out)
+
+
+def fit_probe(f, y, l2=1e-3):
+    """Multinomial logistic regression on standardised features, full batch, L-BFGS on the GPU.
+    Returns weights and bias that apply to the RAW features (the standardisation is folded in)."""
+    mu, sd = f.mean(0, keepdim=True), f.std(0, keepdim=True) + 1e-6
+    z = (f - mu) / sd
+    w = torch.zeros(f.shape[1], 10, device=f.device, requires_grad=True)
+    b = torch.zeros(10, device=f.device, requires_grad=True)
+    opt = torch.optim.LBFGS([w, b], lr=1.0, max_iter=300, history_size=20, line_search_fn="strong_wolfe")
+
+    def closure():
+        opt.zero_grad()
+        loss = F.cross_entropy(z @ w + b, y) + l2 * (w * w).sum()
+        loss.backward()
+        return loss
+    opt.step(closure)
+    w = (w.detach() / sd.t())
+    return w, b.detach() - (mu @ w).squeeze(0)
+
+
+def probe(key, df, held, cfg, t0, runs):
+    spec, dev, y = PROBE[key], torch.device("cuda:0"), torch.from_numpy(df["y"].values).cuda()
+    started = time.time()
+    feats = Features(spec["timm"], spec["size"]).to(dev).eval()
+    t = time.time()
+    f = extract(feats, 240, spec["size"], dev)
+    torch.cuda.synchronize()
+    extract_s = time.time() - t
+    splits, oof, folds = np.load(SHM + "/splits.npz"), np.zeros((len(df), 10), np.float32), []
+    t = time.time()
+    for k in range(cfg["folds"]):
+        tr, va = (torch.from_numpy(splits[f"cv{k}_{s}"]).to(dev) for s in ("tr", "va"))
+        w, b = fit_probe(f[tr], y[tr])
+        logits = (f[va] @ w + b).cpu().numpy()
+        oof[va.cpu().numpy()] = logits
+        m = report(logits, df["y"].values[va.cpu().numpy()])
+        folds.append(dict(fold=k, held_out_drivers=held[f"cv{k}"], accuracy=m["accuracy"], macro_f1=m["macro_f1"]))
+    fit_s = time.time() - t
+    cv_seconds = runs["prepare"]["seconds"] + (time.time() - started)
+    yn = df["y"].values
+    R = dict(backbone=spec, kind="frozen backbone + linear probe", folds=folds, temperature=round(temperature(oof, yn), 4),
+             held_out_drivers_pooled=report(oof, yn), feature_dim=int(f.shape[1]),
+             time=dict(decode_seconds=runs["prepare"]["seconds"], extract_seconds=round(extract_s, 1),
+                       extract_images_per_second=round(len(df) / extract_s), five_probes_seconds=round(fit_s, 1),
+                       cross_validation_wall_seconds=round(cv_seconds, 1), baseline_2024=BASELINE_2024,
+                       times_faster_than_2024=round(BASELINE_2024["seconds"] / cv_seconds, 1),
+                       note="decode + backbone load + one feature pass + five probes; the decode is shared when "
+                            "several backbones run in one script"))
+    pred = oof.argmax(1)
+    R["per_driver_accuracy"] = {s: round(float((pred[g.index] == g["y"].values).mean()), 4) for s, g in df.groupby("subject")}
+    o = df[["subject", "classname", "img"]].copy()
+    for i, c in enumerate(CLASSES):
+        o["logit_" + c] = oof[:, i]
+    o.to_csv(f"{OUT}/oof_{key}.csv", index=False)
+    if cfg["final"]:
+        need_onnx()
+        import timm
+        w, b = fit_probe(f, y)                                               # all drivers: the shipped head
+        timm.layers.set_fused_attn(False)                                    # plain attention exports cleanly
+        clean = Features(spec["timm"], spec["size"], pretrained=False)
+        clean.load_state_dict(feats.state_dict())
+        R["final"] = dict(trained_on="all drivers, same recipe, no check possible",
+                          onnx=export_module(ProbeDeploy(clean, w.cpu(), b.cpu()).eval(), spec["size"], f"driver_{key}",
+                                             df.sample(min(64, len(df)), random_state=0)))
+        timm.layers.set_fused_attn(True)
+        json.dump(dict(model=spec["timm"] + " (frozen) + linear probe", file=f"driver_{key}.onnx", input_name="frames",
+                       output_name="logits", input="float32 NCHW RGB 0..255, frame squashed to size x size (bilinear)",
+                       size=spec["size"], classes=CLASSES, labels=LABELS, temperature=R["temperature"],
+                       held_out_driver_accuracy=R["held_out_drivers_pooled"]["accuracy"]),
+                  open(f"{OUT}/driver_{key}.json", "w"), indent=1)
+    hd = R["held_out_drivers_pooled"]
+    print(f"PROBE {key}: held-out accuracy {hd['accuracy']} macro-F1 {hd['macro_f1']} log loss {hd['log_loss']} | "
+          f"extract {extract_s:.1f}s ({len(df) / extract_s:.0f} img/s), probes {fit_s:.1f}s, cross-validation "
+          f"{cv_seconds:.1f}s = {R['time']['times_faster_than_2024']}x | {R.get('final', {}).get('onnx')}", flush=True)
+    del feats, f
+    torch.cuda.empty_cache()
+    return R
+
+
+class Deploy(nn.Module):
+    """Input: float32 NCHW, RGB, 0..255, already squashed to size x size. Output: logits."""
+    def __init__(self, net):
+        super().__init__()
+        self.net = net
+        self.register_buffer("mean", torch.tensor(MEAN).view(1, 3, 1, 1) * 255)
+        self.register_buffer("std", torch.tensor(STD).view(1, 3, 1, 1) * 255)
+
+    def forward(self, x):
+        return self.net((x - self.mean) / self.std)
+
+
+def export(state, arch, name, check):
+    """ONNX with the normalisation inside. Checked against PyTorch on real frames run through the APP's own
+    preprocessing (PIL resize of the original JPEG), so a mismatch between training and the app would show here."""
+    need_onnx()
+    import timm
+    net = timm.create_model(arch["timm"], pretrained=False, num_classes=10, exportable=True)
+    net.load_state_dict(state)
+    return export_module(Deploy(net).eval(), arch["size"], name, check)
+
+
+def export_module(dep, size, name, check):
+    import onnxruntime as ort
+    from PIL import Image
+    path = f"{OUT}/{name}.onnx"
+    kw = dict(input_names=["frames"], output_names=["logits"], opset_version=17,
+              dynamic_axes={"frames": {0: "batch"}, "logits": {0: "batch"}})
+    try:
+        torch.onnx.export(dep, torch.rand(1, 3, size, size) * 255, path, dynamo=False, **kw)
+    except TypeError:
+        torch.onnx.export(dep, torch.rand(1, 3, size, size) * 255, path, **kw)
+    xs = np.stack([np.asarray(Image.open(p).convert("RGB").resize((size, size), Image.BILINEAR), dtype=np.float32)
+                   .transpose(2, 0, 1) for p in check["path"]])
+    got = ort.InferenceSession(path, providers=["CPUExecutionProvider"]).run(None, {"frames": xs})[0]
+    with torch.no_grad():
+        ref = dep(torch.tensor(xs)).numpy()
+    return dict(file=os.path.basename(path), bytes=os.path.getsize(path),
+                sha256=hashlib.sha256(open(path, "rb").read()).hexdigest(),
+                onnx_vs_torch_max_abs_diff=float(np.abs(got - ref).max()),
+                accuracy_on_64_training_frames_via_app_preprocessing=float((got.argmax(1) == check["y"].values).mean()))
+
+
+def finish(key, df, held, cfg, clock_start):
+    arch, y, name = variant(key)[0], df["y"].values, key.partition(":")[0]
+    load = lambda job: torch.load(f"{SHM}/out/{key}_{job}.pt", weights_only=True)   # noqa: E731 - tensors, plain data
+    splits = np.load(SHM + "/splits.npz")
+    oof, fold_of, folds, cv_end = np.zeros((len(df), 10), np.float32), np.full(len(df), -1), [], 0.0
+    for f in range(cfg["folds"]):
+        res, va = load(f"cv{f}"), splits[f"cv{f}_va"]
+        logits = res["logits"].numpy()
+        oof[va], fold_of[va] = logits, f
+        m = report(logits, y[va])
+        cv_end = max(cv_end, res["t_end"])
+        folds.append(dict(fold=f, held_out_drivers=held[f"cv{f}"], n_val=int(len(va)), accuracy=m["accuracy"],
+                          macro_f1=m["macro_f1"], log_loss=m["log_loss"],
+                          seconds=round(res["t_end"] - res["t_start"], 1), epochs=res["log"]))
+    R = dict(arch=arch, folds=folds, temperature=round(temperature(oof, y), 4), held_out_drivers_pooled=report(oof, y))
+    R["held_out_drivers_pooled_calibrated_log_loss"] = report(oof, y, R["temperature"])["log_loss"]
+    pred = oof.argmax(1)
+    R["per_driver_accuracy"] = {s: round(float((pred[g.index] == g["y"].values).mean()), 4)
+                                for s, g in df.groupby("subject")}
+    cv_seconds = cv_end - clock_start
+    R["time"] = dict(cross_validation_wall_seconds=round(cv_seconds, 1),
+                     note="wall clock from the start of the script to the last fold's score: reading and decoding "
+                          "every JPEG, fetching the pretrained weights, and all folds split by driver",
+                     baseline_2024=BASELINE_2024, times_faster_than_2024=round(BASELINE_2024["seconds"] / cv_seconds, 1))
+    o = df[["subject", "classname", "img"]].copy()
+    o["fold"] = fold_of
+    for i, c in enumerate(CLASSES):
+        o["logit_" + c] = oof[:, i]
+    o.to_csv(f"{OUT}/oof_{name}.csv", index=False)
+    if cfg["contrast"]:
+        res, va = load("img0"), splits["img0_va"]
+        m = report(res["logits"].numpy(), y[va])
+        R["by_image_split_one_fold_FLAWED"] = dict(accuracy=m["accuracy"], macro_f1=m["macro_f1"], log_loss=m["log_loss"],
+                                                   n_val=int(len(va)), note="same recipe, drivers shared between train and check")
+    if cfg["final"]:
+        res = load("final")
+        torch.save(res["state"], f"{OUT}/{name}_final.pth")
+        R["final"] = dict(trained_on="all drivers, same recipe, no check possible", epochs=res["log"],
+                          onnx=export(res["state"], arch, f"driver_{name}", df.sample(min(64, len(df)), random_state=0)))
+        json.dump(dict(model=arch["timm"], file=f"driver_{name}.onnx", input_name="frames", output_name="logits",
+                       input="float32 NCHW RGB 0..255, frame squashed to size x size (bilinear)", size=arch["size"],
+                       classes=CLASSES, labels=LABELS, temperature=R["temperature"],
+                       held_out_driver_accuracy=R["held_out_drivers_pooled"]["accuracy"]),
+                  open(f"{OUT}/driver_{name}.json", "w"), indent=1)
+    return R
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--models", default="b0", help="one model key from ARCH")
+    ap.add_argument("--race", default="", help="several keys: train one held-out fold of each and compare")
+    ap.add_argument("--probe", default="", help="keys from PROBE: frozen backbone + linear probe, all folds")
+    ap.add_argument("--smoke", action="store_true")
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--folds", type=int, default=5)
+    ap.add_argument("--epochs", type=int, default=6)
+    ap.add_argument("--bs", type=int, default=0, help="0 = the model's own batch size")
+    ap.add_argument("--start-res", type=float, default=0.57, help="first epoch's resolution as a share of the final one")
+    ap.add_argument("--mix-prob", type=float, default=0.3)
+    ap.add_argument("--watch", action="store_true", help="score the held-out drivers after every epoch (slower)")
+    ap.add_argument("--no-contrast", action="store_true")
+    ap.add_argument("--no-final", action="store_true")
+    ap.add_argument("--worker", action="store_true")
+    ap.add_argument("--gpu", type=int, default=0)
+    ap.add_argument("--model")
+    ap.add_argument("--jobs")
+    a = ap.parse_args()
+    if a.worker:
+        return worker(a)
+    t0 = time.time()
+    assert torch.cuda.is_available(), "No GPU: turn the accelerator on."
+    import shutil
+    global SHM
+    if "DD_SHM" not in os.environ:                       # a small /dev/shm cannot hold the frames: use /tmp then
+        if not os.path.isdir("/dev/shm") or shutil.disk_usage("/dev/shm").free < 8 << 30:
+            SHM = "/tmp/dd"
+        os.environ["DD_SHM"] = SHM                       # the training processes inherit it
+    shutil.rmtree(SHM, ignore_errors=True)
+    os.makedirs(SHM + "/out")
+    cfg = dict(smoke=a.smoke, seed=a.seed, folds=2 if a.smoke else a.folds, epochs=2 if a.smoke else a.epochs,
+               bs=32 if a.smoke else a.bs, start_res=a.start_res, mix_prob=a.mix_prob, watch=a.watch,
+               contrast=not a.no_contrast, final=not a.no_final)
+    gpus = torch.cuda.device_count()
+    if a.probe:
+        runs = dict(cfg=cfg, started=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), torch=torch.__version__,
+                    gpus=[torch.cuda.get_device_name(i) for i in range(gpus)], models={})
+        df, held, runs["prepare"] = prepare(cfg, 240)
+        for k in a.probe.split(","):
+            runs["models"][k] = probe(k, df, held, cfg, t0, runs)
+            json.dump(runs, open(f"{OUT}/runs_probe.json", "w"), indent=1)
+        return print("DONE in", round((time.time() - t0) / 60, 2), "min")
+    keys = (a.race or a.models).split(",")
+    stores = {store_px(variant(k)[0]) for k in keys}
+    assert len(stores) == 1, "models in one run must share a stored size"
+    store = stores.pop()
+    import timm
+    fetch = threading.Thread(target=lambda: [timm.create_model(n, pretrained=True, num_classes=10)
+                                             for n in {variant(k)[0]["timm"] for k in keys}])   # while we decode
+    fetch.start()
+    runs = dict(cfg=cfg, started=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), torch=torch.__version__,
+                timm=timm.__version__, gpus=[torch.cuda.get_device_name(i) for i in range(gpus)], models={})
+
+    if a.race:                                           # one held-out fold per backbone: accuracy against speed
+        df, held, runs["prepare"] = prepare(cfg, store)
+        fetch.join()
+        for i in range(0, len(keys), gpus):
+            wait([launch(k, g, ["cv0"]) for g, k in enumerate(keys[i:i + gpus])])
+        va, rows = np.load(SHM + "/splits.npz")["cv0_va"], []
+        for k in keys:
+            res = torch.load(f"{SHM}/out/{k}_cv0.pt", weights_only=True)
+            m = report(res["logits"].numpy(), df["y"].values[va])
+            rows.append(dict(key=k, model=variant(k)[0]["timm"], held_out_accuracy=m["accuracy"], macro_f1=m["macro_f1"],
+                             log_loss=m["log_loss"], fold_seconds=round(res["t_end"] - res["t_start"], 1),
+                             images_per_second_at_full_size=res["log"][-1]["images_per_second"]))
+            print("RACE", rows[-1], flush=True)
+        runs["race_fold0"] = rows
+        json.dump(runs, open(f"{OUT}/race.json", "w"), indent=1)
+        return print("DONE in", round((time.time() - t0) / 60, 2), "min")
+
+    assert len(keys) == 1, "one model per run (use --race to compare several)"
+    key = keys[0]
+    cfg.update(variant(key)[1])
+    jobs = [f"cv{f}" for f in range(cfg["folds"])] + (["img0"] if cfg["contrast"] else []) + (["final"] if cfg["final"] else [])
+    queues = plan(jobs, gpus)
+    procs = [launch(key, g, q) for g, q in enumerate(queues) if q]      # they import and start CUDA while we decode
+    df, held, runs["prepare"] = prepare(cfg, store)
+    runs.update(images=int(len(df)), drivers=int(df["subject"].nunique()))
+    wait(procs)
+    R = runs["models"][key] = finish(key, df, held, cfg, t0)
+    R["queues"], R["total_wall_seconds"] = queues, round(time.time() - t0, 1)
+    hd = R["held_out_drivers_pooled"]
+    print(f"{key} HELD-OUT DRIVERS: accuracy {hd['accuracy']}  macro-F1 {hd['macro_f1']}  log loss {hd['log_loss']}")
+    print(f"{key} TIME: cross-validation {R['time']['cross_validation_wall_seconds']}s "
+          f"= {R['time']['times_faster_than_2024']}x faster than the 2024 run; everything {R['total_wall_seconds']}s")
+    if "by_image_split_one_fold_FLAWED" in R:
+        print(f"{key} BY-IMAGE (flawed): accuracy {R['by_image_split_one_fold_FLAWED']['accuracy']}")
+    if "final" in R:
+        print(f"{key} ONNX:", R["final"]["onnx"])
+    runs["minutes"] = round((time.time() - t0) / 60, 2)
+    json.dump(runs, open(f"{OUT}/runs_{key.partition(':')[0]}.json", "w"), indent=1)
+    print("DONE in", runs["minutes"], "min")
+
+
+if __name__ == "__main__":
+    main()
