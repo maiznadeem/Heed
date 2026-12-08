@@ -58,6 +58,17 @@ def class_info(meta: dict) -> dict:
     return {"classes": classes, "labels": labels, "short": short, "tones": tones}
 
 
+def alert_threshold(meta: dict) -> float | None:
+    """The model JSON's optional `alert_threshold` (0.5 < x < 1), which turns on the high-precision alert rule
+    (smoothing.alert_state). None when absent."""
+    x = meta.get("alert_threshold")
+    if x is None:
+        return None
+    if not 0.5 < float(x) < 1:
+        raise ValueError(f"alert_threshold must be in (0.5, 1), not {x}")
+    return float(x)
+
+
 def resolve(model_arg: str | Path) -> tuple[Path, Path]:
     """`models/<name>` (with or without .onnx/.json) -> (onnx path, json path)."""
     p = Path(model_arg)

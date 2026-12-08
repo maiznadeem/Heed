@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from ddd.config import SmoothingConfig
-from ddd.smoothing import NOT_SURE, Smoother, ema_alpha
+from ddd.smoothing import NOT_SURE, Smoother, alert_state, distracted_share, ema_alpha
 
 CFG = SmoothingConfig(tau=0.6, min_hold=0.5, unsure_below=0.40)
 DT = 1 / 30
@@ -101,3 +101,46 @@ def test_hold_resets_when_candidate_changes():
     for k in range(6):
         rs, t = feed(sm, t, 0.3, onehot(7 if k % 2 == 0 else 8))
         assert all(r.shown == 0 for r in rs)
+
+
+# alert mode: attentive, phone, eat_drink, groom, away, yawn, no_driver
+TONES7 = ["ok", "phone", "warn", "warn", "warn", "warn", "idle"]
+
+
+@pytest.mark.parametrize("probs, want", [
+    ([0.05, 0.10, 0.05, 0, 0, 0, 0.80], 6),          # idle largest and >= 0.5
+    ([0.20, 0.30, 0, 0, 0, 0, 0.50], 6),             # idle exactly 0.5 and largest
+    ([0.01, 0.10, 0.50, 0.30, 0, 0.04, 0.05], 2),    # p_dis share 0.94/0.95 = 0.989: top distracted class
+    ([0.96, 0.01, 0.01, 0, 0, 0, 0.02], 0),          # p_ok share 0.96/0.98 >= 0.95
+    ([0.40, 0.55, 0, 0, 0, 0, 0.05], -1),            # neither share reaches 0.95
+    ([0.03, 0.47, 0.03, 0, 0, 0, 0.47], -1),         # idle 0.47 < 0.5, dis share 0.5/0.53 < 0.95
+    ([0.001, 0.30, 0.20, 0, 0, 0, 0.499], 1),        # idle under 0.5: dis share 0.998 wins, top is phone
+    ([0, 0, 0, 0, 0, 0, 0.4], -1),                   # p_dis + p_ok = 0 and idle < 0.5
+])
+def test_alert_state_branches(probs, want):
+    assert alert_state(np.array(probs), TONES7, 0.95) == want
+
+
+def test_alert_state_threshold_edge_and_no_idle_class():
+    assert alert_state(np.array([0.05, 0.95, 0, 0, 0, 0, 0]), TONES7, 0.95) == 1   # share exactly at the threshold
+    assert alert_state(np.array([0.06, 0.94, 0, 0, 0, 0, 0]), TONES7, 0.95) == NOT_SURE
+    tones10 = ["ok"] + ["phone"] * 4 + ["warn"] * 5                                 # State Farm: no idle class
+    assert alert_state(onehot(0, 0.991), tones10, 0.95) == 0 and alert_state(onehot(3, 0.991), tones10, 0.95) == 3
+    assert alert_state(onehot(3, 0.5), tones10, 0.95) == NOT_SURE   # 0.5 + 8 * 0.0556 distracted vs 0.0556 ok: 0.94
+    assert distracted_share(np.array([0.06, 0.94, 0, 0, 0, 0, 0]), TONES7) == pytest.approx(0.94)
+    assert distracted_share(np.array([0, 0, 0, 0, 0, 0, 1.0]), TONES7) is None
+
+
+def test_alert_mode_smoother_holds_and_reports_share():
+    sm = Smoother(CFG, TONES7, 0.95)
+    sure = np.array([0.01, 0.98, 0.01, 0, 0, 0, 0])
+    rs, t = feed(sm, 0, 1.0, sure)
+    assert rs[-1].shown == 1 and rs[-1].p_distracted == pytest.approx(0.99)
+    assert next(k for k, r in enumerate(rs) if r.shown == 1) * DT == pytest.approx(0.5, abs=DT)
+    # top-1 is still phone, but the share drops under 0.95: Not sure once it has held 0.5 s, never a flicker
+    rs, t = feed(sm, t, 3.0, np.array([0.30, 0.70, 0, 0, 0, 0, 0]))
+    assert all(r.top == 1 for r in rs) and rs[-1].shown == NOT_SURE
+    assert len([r for r in rs if r.event]) == 1
+    # today's rule would show phone here (0.70 >= unsure_below)
+    plain, _ = feed(Smoother(CFG), 0, 2.0, np.array([0.30, 0.70, 0, 0, 0, 0, 0]))
+    assert plain[-1].shown == 1 and plain[-1].p_distracted is None

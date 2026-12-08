@@ -599,7 +599,7 @@ def probe(key, df, held, cfg, t0, runs):
     t = time.time()
     for k in range(cfg["folds"]):
         tr, va = (torch.from_numpy(splits[f"cv{k}_{s}"]).to(dev) for s in ("tr", "va"))
-        w, b = fit_probe(f[tr], y[tr])
+        w, b = fit_probe(f[tr], y[tr], cfg.get("l2", 1e-3))
         logits = (f[va] @ w + b).cpu().numpy()
         oof[va.cpu().numpy()] = logits
         m = report(logits, df["y"].values[va.cpu().numpy()])
@@ -635,7 +635,7 @@ def probe(key, df, held, cfg, t0, runs):
         need_onnx()
         import timm
         keep = torch.from_numpy((~df["subject"].isin(str(cfg.get("final_without") or "").split(";"))).values).to(dev)
-        w, b = fit_probe(f[keep], y[keep])                                   # the shipped head
+        w, b = fit_probe(f[keep], y[keep], cfg.get("l2", 1e-3))               # the shipped head
         R["final_trained_without"] = cfg.get("final_without")
         timm.layers.set_fused_attn(False)                                    # plain attention exports cleanly
         clean = Features(spec["timm"], spec["size"], pretrained=False)
@@ -647,7 +647,8 @@ def probe(key, df, held, cfg, t0, runs):
         json.dump(dict(model=spec["timm"] + " (frozen) + linear probe", file=f"driver_{key}.onnx", input_name="frames",
                        output_name="logits", input="float32 NCHW RGB 0..255, frame squashed to size x size (bilinear)",
                        size=spec["size"], classes=CLASSES, labels=LABELS, temperature=R["temperature"],
-                       trained_without=cfg.get("final_without"),
+                       trained_without=cfg.get("final_without"), probe_l2=cfg.get("l2", 1e-3),
+                       **({"alert_threshold": cfg["alert"]} if cfg.get("alert") else {}),
                        held_out_driver_accuracy=R["held_out_drivers_pooled"]["accuracy"]),
                   open(f"{OUT}/driver_{key}.json", "w"), indent=1)
     hd = R["held_out_drivers_pooled"]
@@ -899,6 +900,8 @@ def main():
     ap.add_argument("--final-without", default=None, help="subjects to leave out of the shipped model, separated by ;")
     ap.add_argument("--save-features", action="store_true", help="probe mode: also write the frozen features")
     ap.add_argument("--crop-person", action="store_true", help="probe mode: crop every frame to the largest person")
+    ap.add_argument("--l2", type=float, default=1e-3, help="probe mode: weight penalty of the linear head")
+    ap.add_argument("--alert", type=float, default=0, help="probe mode: alert threshold written into the model json")
     ap.add_argument("--reuse", action="store_true", help="use the frames an earlier run prepared in this session")
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--seed", type=int, default=42)
@@ -940,7 +943,7 @@ def main():
     cfg = dict(smoke=a.smoke, seed=a.seed, folds=2 if a.smoke else a.folds, epochs=2 if a.smoke else a.epochs,
                bs=32 if a.smoke else a.bs, start_res=a.start_res, mix_prob=a.mix_prob, watch=a.watch,
                contrast=not a.no_contrast, final=not a.no_final, reuse=a.reuse,
-               final_without=a.final_without, save_features=a.save_features)
+               final_without=a.final_without, save_features=a.save_features, l2=a.l2, alert=a.alert)
     gpus = torch.cuda.device_count()
     if a.language:
         runs = dict(cfg=cfg, started=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), torch=torch.__version__, models={})

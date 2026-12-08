@@ -1,8 +1,9 @@
 """The per-frame session record the film is cut from.
 
 <out>/<YYYYMMDD-HHMMSS>-<source>/
-  session.json   model JSON + onnx sha256, source, smoothing and crop config, app commit, runtime, start/end
-  frames.jsonl   one line per processed frame (the same state the page receives)
+  session.json   model JSON + onnx sha256, source, smoothing and crop config, app commit, runtime, start/end,
+                 alert_threshold (alert mode only)
+  frames.jsonl   one line per processed frame (the same state the page receives; p_distracted in alert mode only)
   events.json    every change of the shown state
   camera.mp4     camera sources only: the raw frames, frame k = src_frame k in frames.jsonl
 """
@@ -16,6 +17,7 @@ from pathlib import Path
 import cv2
 
 from . import config
+from .model import alert_threshold
 
 
 def app_commit() -> str:
@@ -48,6 +50,8 @@ class Recorder:
             "runtime": model.runtime_info(),
             "opencv": cv2.__version__,
         }
+        if (th := alert_threshold(model.meta)) is not None:
+            self.session["alert_threshold"] = th
         self._lock = threading.Lock()
         self._frames = open(self.dir / "frames.jsonl", "w", encoding="utf-8", newline="\n")
         self._n = 0

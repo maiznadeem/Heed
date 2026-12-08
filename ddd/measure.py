@@ -8,14 +8,16 @@ equals the clip's file; with several sessions of one clip the newest is used. A 
 position in the clip, src_frame / fps, is in [start_s, end_s).
 
 Per true class: frames, raw top-1 hits (argmax of the unsmoothed probabilities) and shown hits (the smoothed, held state
-on screen), with "Not sure" counted separately. Writes measure.json and measure.md.
+on screen), with "Not sure" counted separately. When the model has an `alert_threshold`, also alert precision and recall
+(any distracted class shown on a frame whose true class is distracted). Writes measure.json and measure.md.
 """
 import argparse
 import json
 from datetime import datetime
 from pathlib import Path
 
-from .model import STATE_FARM, class_info
+from .model import STATE_FARM, alert_threshold, class_info
+from .smoothing import DISTRACTED
 
 NOT_SURE = -1
 
@@ -109,7 +111,28 @@ def measure(labels: dict, sessions_root: Path) -> dict:
         "shown_accuracy": ratio(sum(shown_cm[c][c] for c in range(N)), total),
         "shown_not_sure_rate": ratio(sum(shown_cm[c][N] for c in range(N)), total),
         "per_class": per_class, "raw_confusion": raw_cm, "shown_confusion": shown_cm,
+        "alerts": alerts(shown_cm, info, alert_threshold(meta)) if meta.get("labels") else None,
     }
+
+
+def alerts(shown_cm: list[list[int]], info: dict, threshold: float | None) -> dict | None:
+    """Alert-mode numbers from the shown confusion (None when the model has no alert_threshold). An alert is a frame
+    shown as a distracted class (tone phone/warn), whichever one; a truly distracted frame has a distracted true class.
+    precision = alerts on truly distracted frames / alerts; recall = those / truly distracted frames.
+    Per true class: the share of its frames shown as any distracted class (recall for distracted classes, the false
+    alert rate for the others)."""
+    if threshold is None:
+        return None
+    dis = [k for k, t in enumerate(info["tones"]) if t in DISTRACTED]
+    shown_dis = [sum(row[k] for k in dis) for row in shown_cm]
+    n_alerts, hits = sum(shown_dis), sum(shown_dis[t] for t in dis)
+    truly = sum(sum(shown_cm[t]) for t in dis)
+    ratio = lambda a, b: round(a / b, 4) if b else None
+    return {"threshold": threshold, "alerts": n_alerts, "alerts_correct": hits, "distracted_frames": truly,
+            "precision": ratio(hits, n_alerts), "recall": ratio(hits, truly),
+            "per_true_class": [{"class": info["classes"][t], "distracted": t in dis, "frames": sum(row),
+                                "shown_distracted": shown_dis[t], "rate": ratio(shown_dis[t], sum(row))}
+                               for t, row in enumerate(shown_cm)]}
 
 
 def to_markdown(m: dict) -> str:
@@ -143,6 +166,14 @@ def to_markdown(m: dict) -> str:
         for t in range(N):
             cells = " | ".join(str(v) for v in cm[t]) if m["per_class"][t]["footage"] else " | ".join(["-"] * (N + extra))
             L.append(f"| {ids[t]}{'' if m['per_class'][t]['footage'] else ' (no footage)'} | {cells} |")
+    if a := m.get("alerts"):
+        L += ["", f"## Alerts (alert_threshold {a['threshold']})", "",
+              f"Alerts (frames shown as any distracted class): {a['alerts']}, of which on truly distracted frames "
+              f"{a['alerts_correct']}: precision {f(a['precision'])}. Truly distracted frames: {a['distracted_frames']}, "
+              f"recall {f(a['recall'])}.", "",
+              "| true class | distracted | frames | shown distracted | share |", "|---|---|---|---|---|"]
+        L += [f"| {r['class']} | {'yes' if r['distracted'] else 'no'} | {r['frames']} | {r['shown_distracted']} | "
+              f"{f(r['rate'])} |" for r in a["per_true_class"] if r["frames"]]
     L += ["", "## Clips", ""] + [f"- {u['clip']}: session `{u['session']}`, {u['frames_scored']} frames scored, crop "
                                   f"{(u['crop'] or {}).get('mode', 'none (pre-crop session)')}" for u in m["clips"]]
     if m["clips_without_session"]:

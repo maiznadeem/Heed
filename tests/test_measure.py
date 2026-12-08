@@ -90,3 +90,29 @@ def test_class_list_from_the_model(tmp_path):
     assert len(m["shown_confusion"]) == 7 and len(m["shown_confusion"][0]) == 8 and len(m["raw_confusion"][0]) == 7
     md = to_markdown(m)
     assert "| true \\ predicted | attentive | phone | eat_drink |" in md and "| eat_drink (no footage) |" in md
+    assert m["alerts"] is None and "## Alerts" not in md
+
+
+def test_alerts(tmp_path):
+    seven = ["attentive", "phone", "eat_drink", "groom", "away", "yawn", "no_driver"]
+    model = {"model": "seven", "classes": seven, "labels": seven, "alert_threshold": 0.95}
+    # 10 fps, 3 s: frames 0-9 phone, 10-19 attentive, 20-29 eat_drink
+    rows = ([(1, 1)] * 6 + [(1, 2)] * 2 + [(1, -1)] * 2       # phone: 8 alerts (6 as phone, 2 as eat_drink), 2 Not sure
+            + [(0, 0)] * 8 + [(1, 1)] + [(0, 6)]              # attentive: 1 false alert, 1 shown no_driver
+            + [(2, 2)] * 3 + [(2, -1)] * 2 + [(2, 0)] * 5)    # eat_drink: 3 alerts
+    write_session(tmp_path / "s" / "20260101-000000-a", "a.mp4", 10, rows, model=model)
+    labels = {"clips": [{"file": "a.mp4", "segments": [
+        {"start_s": 0.0, "end_s": 1.0, "class": "phone"}, {"start_s": 1.0, "end_s": 2.0, "class": "attentive"},
+        {"start_s": 2.0, "end_s": 3.0, "class": "eat_drink"}]}]}
+    m = measure(labels, tmp_path / "s")
+    a = m["alerts"]
+    assert a["threshold"] == 0.95 and a["alerts"] == 12 and a["alerts_correct"] == 11 and a["distracted_frames"] == 20
+    assert a["precision"] == pytest.approx(11 / 12, abs=1e-4) and a["recall"] == pytest.approx(11 / 20, abs=1e-4)
+    per = {r["class"]: r for r in a["per_true_class"]}
+    assert per["phone"]["shown_distracted"] == 8 and per["phone"]["rate"] == 0.8 and per["phone"]["distracted"]
+    assert per["eat_drink"]["rate"] == 0.3 and per["attentive"]["rate"] == 0.1 and not per["attentive"]["distracted"]
+    assert per["groom"]["frames"] == 0 and per["groom"]["rate"] is None
+    md = to_markdown(m)
+    assert "## Alerts (alert_threshold 0.95)" in md and "precision 0.92" in md and "recall 0.55" in md
+    assert "| phone | yes | 10 | 8 | 0.80 |" in md and "| groom |" not in md.split("## Alerts")[1].split("## Clips")[0]
+    assert m["shown_confusion"][1][2] == 2   # existing tables unchanged
