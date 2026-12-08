@@ -33,6 +33,12 @@ CLASSES = ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"]
 LABELS = ["Safe driving", "Texting, right hand", "On the phone, right hand", "Texting, left hand",
           "On the phone, left hand", "Operating the radio", "Drinking", "Reaching behind",
           "Hair and makeup", "Talking to passenger"]
+DATA = "vlogs" if os.environ.get("DD_DATA") == "vlogs" or "--data=vlogs" in sys.argv else "statefarm"
+if DATA == "vlogs":   # frames of real front-view video (Creative Commons vlogs): the behaviours that footage supports
+    CLASSES = ["safe", "talking", "eat_drink", "groom", "phone"]
+    LABELS = ["Safe driving", "Talking, hands off the wheel", "Eating or drinking", "Hair and makeup", "Phone in hand"]
+    VLOG_MAP = dict(c0="safe", cam="talking", c6="eat_drink", c8="groom", c1="phone", c2="phone", c3="phone", c4="phone")
+NC = len(CLASSES)
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 ARCH = {
     # GPU-efficient small backbones (plain convolutions, no depthwise): raced against B0 with --race
@@ -59,6 +65,8 @@ def variant(key):
     """'r18:epochs=8+lr=1e-3' -> (the model's settings with overrides, run-setting overrides)."""
     name, _, opts = key.partition(":")
     arch, cfg = dict(ARCH[name]), {}
+    if DATA == "vlogs":
+        arch["size"] = 160                                # the vlog frames are stored at 160 px
     for k, v in (kv.split("=") for kv in opts.split("+") if kv):
         if k in arch:
             arch[k] = type(arch[k])(v)
@@ -71,6 +79,8 @@ def variant(key):
 
 def store_px(arch):
     """Side of the stored square. 240 lets libjpeg decode a 640x480 photo straight to half size."""
+    if DATA == "vlogs":
+        return 160
     return 240 if arch["size"] <= 224 else 256
 
 
@@ -99,14 +109,29 @@ def decode_all(paths, store, out):
 def prepare(cfg, store):
     import pandas as pd
     from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
-    hits = glob.glob("/kaggle/input/**/driver_imgs_list.csv", recursive=True)
-    assert hits, "Competition data not attached (state-farm-distracted-driver-detection)."
-    root = os.path.dirname(hits[0])
-    df = pd.read_csv(hits[0])
-    if cfg["smoke"]:
-        df = df.groupby("subject", group_keys=False).sample(n=24, random_state=cfg["seed"])
-    df = df.reset_index(drop=True)
-    df["path"] = root + "/imgs/train/" + df["classname"] + "/" + df["img"]
+    if DATA == "vlogs":
+        # labels.csv: file, video, channel, subject_is_driver, t, label, conf, moving, kind. One driver = one channel.
+        # kind "sparse" = a frame labelled by hand, "dense" = a frame between two hand labels that agree.
+        hits = glob.glob("/kaggle/input/**/labels.csv", recursive=True)
+        assert hits, "Vlog frames not attached (heed-vlog-frames)."
+        root = os.path.dirname(hits[0])
+        df = pd.read_csv(hits[0])
+        df["classname"] = df["label"].map(VLOG_MAP)
+        df = df[df["classname"].notna()].rename(columns={"channel": "subject", "file": "img"})
+        if cfg["smoke"]:
+            df = df.groupby("subject", group_keys=False).head(40)
+        df = df.reset_index(drop=True)
+        df["path"] = root + "/" + df["img"]
+    else:
+        hits = glob.glob("/kaggle/input/**/driver_imgs_list.csv", recursive=True)
+        assert hits, "Competition data not attached (state-farm-distracted-driver-detection)."
+        root = os.path.dirname(hits[0])
+        df = pd.read_csv(hits[0])
+        if cfg["smoke"]:
+            df = df.groupby("subject", group_keys=False).sample(n=24, random_state=cfg["seed"])
+        df = df.reset_index(drop=True)
+        df["path"] = root + "/imgs/train/" + df["classname"] + "/" + df["img"]
+    hand = (df["kind"] == "sparse").values if "kind" in df else np.ones(len(df), bool)   # only these are scored
     df["y"] = df["classname"].map({c: i for i, c in enumerate(CLASSES)})
     t = time.time()
     x = np.lib.format.open_memmap(f"{SHM}/x{store}.npy", mode="w+", dtype=np.uint8, shape=(len(df), 3, store, store))
@@ -120,10 +145,10 @@ def prepare(cfg, store):
     for f, (tr, va) in enumerate(sgkf.split(df, df["y"], groups=df["subject"])):
         held[f"cv{f}"] = sorted(df["subject"].iloc[va].unique())
         assert not set(held[f"cv{f}"]) & set(df["subject"].iloc[tr]), "driver leak"
-        splits[f"cv{f}_tr"], splits[f"cv{f}_va"] = tr, va
+        splits[f"cv{f}_tr"], splits[f"cv{f}_va"] = tr, va[hand[va]]
     # The 2024 split: StratifiedKFold on `subject`, so every driver is on both sides. One fold shows the inflation.
     tr, va = next(StratifiedKFold(n_splits=cfg["folds"], shuffle=True, random_state=cfg["seed"]).split(df, df["subject"]))
-    splits["img0_tr"], splits["img0_va"] = tr, va
+    splits["img0_tr"], splits["img0_va"] = tr, va[hand[va]]
     splits["final_tr"], splits["final_va"] = np.arange(len(df)), np.arange(0)
     np.savez(SHM + "/splits.npz", **splits)
     json.dump(cfg, open(SHM + "/cfg.json", "w"))
@@ -213,7 +238,7 @@ def fit(arch, cfg, x_all, y_all, tr, va, tag, seed, dev):
     from timm.loss import SoftTargetCrossEntropy
     random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
     started = time.time()
-    model = timm.create_model(arch["timm"], pretrained=True, num_classes=10, drop_rate=arch["drop"],
+    model = timm.create_model(arch["timm"], pretrained=True, num_classes=NC, drop_rate=arch["drop"],
                               drop_path_rate=arch["drop_path"]).to(dev).to(memory_format=torch.channels_last)
     bs = cfg["bs"] or arch["bs"]
     steps = len(tr) // bs
@@ -222,7 +247,7 @@ def fit(arch, cfg, x_all, y_all, tr, va, tag, seed, dev):
     scaler = torch.amp.GradScaler("cuda")
     ema = Ema(model, cfg["epochs"] * steps)
     mix = Mixup(mixup_alpha=0.2, cutmix_alpha=1.0, prob=cfg["mix_prob"], switch_prob=0.5, label_smoothing=0.1,
-                num_classes=10)
+                num_classes=NC)
     crit = SoftTargetCrossEntropy()
     mean = torch.tensor(MEAN, device=dev).view(1, 3, 1, 1) * 255
     std = torch.tensor(STD, device=dev).view(1, 3, 1, 1) * 255
@@ -333,13 +358,13 @@ def report(logits, y, temp=1.0):
     from sklearn.metrics import accuracy_score, confusion_matrix, log_loss, precision_recall_fscore_support
     p = softmax(logits / temp)
     pred = p.argmax(1)
-    pr, rc, f1, sup = precision_recall_fscore_support(y, pred, labels=list(range(10)), zero_division=0)
+    pr, rc, f1, sup = precision_recall_fscore_support(y, pred, labels=list(range(NC)), zero_division=0)
     return dict(
         n=int(len(y)), accuracy=round(float(accuracy_score(y, pred)), 4), macro_f1=round(float(f1.mean()), 4),
-        log_loss=round(float(log_loss(y, p, labels=list(range(10)))), 4),
+        log_loss=round(float(log_loss(y, p, labels=list(range(NC)))), 4),
         per_class=[dict(cls=CLASSES[i], label=LABELS[i], precision=round(float(pr[i]), 4), recall=round(float(rc[i]), 4),
-                        f1=round(float(f1[i]), 4), support=int(sup[i])) for i in range(10)],
-        confusion=confusion_matrix(y, pred, labels=list(range(10))).tolist())   # rows = truth, columns = predicted
+                        f1=round(float(f1[i]), 4), support=int(sup[i])) for i in range(NC)],
+        confusion=confusion_matrix(y, pred, labels=list(range(NC))).tolist())   # rows = truth, columns = predicted
 
 
 def need_onnx():
@@ -395,8 +420,8 @@ def fit_probe(f, y, l2=1e-3):
     Returns weights and bias that apply to the RAW features (the standardisation is folded in)."""
     mu, sd = f.mean(0, keepdim=True), f.std(0, keepdim=True) + 1e-6
     z = (f - mu) / sd
-    w = torch.zeros(f.shape[1], 10, device=f.device, requires_grad=True)
-    b = torch.zeros(10, device=f.device, requires_grad=True)
+    w = torch.zeros(f.shape[1], NC, device=f.device, requires_grad=True)
+    b = torch.zeros(NC, device=f.device, requires_grad=True)
     opt = torch.optim.LBFGS([w, b], lr=1.0, max_iter=300, history_size=20, line_search_fn="strong_wolfe")
 
     def closure():
@@ -417,7 +442,7 @@ def probe(key, df, held, cfg, t0, runs):
     f = extract(feats, 240, spec["size"], dev)
     torch.cuda.synchronize()
     extract_s = time.time() - t
-    splits, oof, folds = np.load(SHM + "/splits.npz"), np.zeros((len(df), 10), np.float32), []
+    splits, oof, folds = np.load(SHM + "/splits.npz"), np.zeros((len(df), NC), np.float32), []
     t = time.time()
     for k in range(cfg["folds"]):
         tr, va = (torch.from_numpy(splits[f"cv{k}_{s}"]).to(dev) for s in ("tr", "va"))
@@ -504,7 +529,7 @@ class ClipEmbed(nn.Module):
 def fit_head(e, y, w0, pull=0.1):
     """Logistic regression on unit embeddings, started at the language head w0 and pulled back towards it."""
     w = w0.clone().requires_grad_(True)
-    b = torch.zeros(10, device=e.device, requires_grad=True)
+    b = torch.zeros(NC, device=e.device, requires_grad=True)
     opt = torch.optim.LBFGS([w, b], lr=1.0, max_iter=300, history_size=20, line_search_fn="strong_wolfe")
 
     def closure():
@@ -539,7 +564,7 @@ def language_head(df, held, cfg, runs):
         agree = float((ref * e[:32]).sum(-1).min())
         del full
     splits = np.load(SHM + "/splits.npz")
-    oof = {a: np.zeros((len(df), 10), np.float32) for a in ALPHAS}
+    oof = {a: np.zeros((len(df), NC), np.float32) for a in ALPHAS}
     for k in range(cfg["folds"]):
         tr, va = (torch.from_numpy(splits[f"cv{k}_{s}"]).to(dev) for s in ("tr", "va"))
         w, b = fit_head(e[tr], y[tr], w_text)
@@ -591,7 +616,7 @@ def export(state, arch, name, check):
     preprocessing (PIL resize of the original JPEG), so a mismatch between training and the app would show here."""
     need_onnx()
     import timm
-    net = timm.create_model(arch["timm"], pretrained=False, num_classes=10, exportable=True)
+    net = timm.create_model(arch["timm"], pretrained=False, num_classes=NC, exportable=True)
     net.load_state_dict(state)
     return export_module(Deploy(net).eval(), arch["size"], name, check)
 
@@ -621,7 +646,7 @@ def finish(key, df, held, cfg, clock_start):
     arch, y, name = variant(key)[0], df["y"].values, key.partition(":")[0]
     load = lambda job: torch.load(f"{SHM}/out/{key}_{job}.pt", weights_only=True)   # noqa: E731 - tensors, plain data
     splits = np.load(SHM + "/splits.npz")
-    oof, fold_of, folds, cv_end = np.zeros((len(df), 10), np.float32), np.full(len(df), -1), [], 0.0
+    oof, fold_of, folds, cv_end = np.zeros((len(df), NC), np.float32), np.full(len(df), -1), [], 0.0
     for f in range(cfg["folds"]):
         res, va = load(f"cv{f}"), splits[f"cv{f}_va"]
         logits = res["logits"].numpy()
@@ -631,11 +656,26 @@ def finish(key, df, held, cfg, clock_start):
         folds.append(dict(fold=f, held_out_drivers=held[f"cv{f}"], n_val=int(len(va)), accuracy=m["accuracy"],
                           macro_f1=m["macro_f1"], log_loss=m["log_loss"],
                           seconds=round(res["t_end"] - res["t_start"], 1), epochs=res["log"]))
-    R = dict(arch=arch, folds=folds, temperature=round(temperature(oof, y), 4), held_out_drivers_pooled=report(oof, y))
-    R["held_out_drivers_pooled_calibrated_log_loss"] = report(oof, y, R["temperature"])["log_loss"]
+    sc = fold_of >= 0                                     # every frame, or only the hand-labelled ones (vlogs)
+    R = dict(arch=arch, folds=folds, temperature=round(temperature(oof[sc], y[sc]), 4),
+             held_out_drivers_pooled=report(oof[sc], y[sc]))
+    R["held_out_drivers_pooled_calibrated_log_loss"] = report(oof[sc], y[sc], R["temperature"])["log_loss"]
     pred = oof.argmax(1)
     R["per_driver_accuracy"] = {s: round(float((pred[g.index] == g["y"].values).mean()), 4)
-                                for s, g in df.groupby("subject")}
+                                for s, g in df[sc].groupby("subject")}
+    if DATA == "vlogs":
+        dis = np.isin(np.array(CLASSES), ["eat_drink", "groom", "phone"])
+        clear = (df["conf"] == "high").values
+
+        def two_way(m):
+            t, p = dis[y[m]], dis[pred[m]]
+            return dict(n=int(m.sum()), accuracy=round(float((t == p).mean()), 4),
+                        distracted_recall=round(float((t & p).sum() / max(1, t.sum())), 4),
+                        distracted_precision=round(float((t & p).sum() / max(1, p.sum())), 4),
+                        always_attentive=round(float((~t).mean()), 4))
+        R["attentive_vs_distracted"] = dict(all_hand_labelled=two_way(sc), clear_labels_only=two_way(sc & clear))
+        R["clear_labels_only"] = report(oof[sc & clear], y[sc & clear])
+        R["majority_class_share"] = round(float(np.bincount(y[sc]).max() / sc.sum()), 4)
     cv_seconds = cv_end - clock_start
     R["time"] = dict(cross_validation_wall_seconds=round(cv_seconds, 1),
                      note="wall clock from the start of the script to the last fold's score: reading and decoding "
@@ -670,6 +710,7 @@ def main():
     ap.add_argument("--race", default="", help="several keys: train one held-out fold of each and compare")
     ap.add_argument("--probe", default="", help="keys from PROBE: frozen backbone + linear probe, all folds")
     ap.add_argument("--language", action="store_true", help="CLIP with a head written by class descriptions, blended")
+    ap.add_argument("--data", default="statefarm", help="write it as --data=vlogs for the vlog frames")
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--folds", type=int, default=5)
@@ -695,6 +736,7 @@ def main():
         if not os.path.isdir("/dev/shm") or shutil.disk_usage("/dev/shm").free < 8 << 30:
             SHM = "/tmp/dd"
         os.environ["DD_SHM"] = SHM                       # the training processes inherit it
+    os.environ["DD_DATA"] = DATA                         # the training processes inherit it
     shutil.rmtree(SHM, ignore_errors=True)
     os.makedirs(SHM + "/out")
     cfg = dict(smoke=a.smoke, seed=a.seed, folds=2 if a.smoke else a.folds, epochs=2 if a.smoke else a.epochs,
@@ -720,7 +762,7 @@ def main():
     assert len(stores) == 1, "models in one run must share a stored size"
     store = stores.pop()
     import timm
-    fetch = threading.Thread(target=lambda: [timm.create_model(n, pretrained=True, num_classes=10)
+    fetch = threading.Thread(target=lambda: [timm.create_model(n, pretrained=True, num_classes=NC)
                                              for n in {variant(k)[0]["timm"] for k in keys}])   # while we decode
     fetch.start()
     runs = dict(cfg=cfg, started=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), torch=torch.__version__,
@@ -758,6 +800,9 @@ def main():
     print(f"{key} HELD-OUT DRIVERS: accuracy {hd['accuracy']}  macro-F1 {hd['macro_f1']}  log loss {hd['log_loss']}")
     print(f"{key} TIME: cross-validation {R['time']['cross_validation_wall_seconds']}s "
           f"= {R['time']['times_faster_than_2024']}x faster than the 2024 run; everything {R['total_wall_seconds']}s")
+    if "attentive_vs_distracted" in R:
+        print(f"{key} ATTENTIVE/DISTRACTED:", R["attentive_vs_distracted"], "majority share", R["majority_class_share"])
+        print(f"{key} PER CLASS:", [(c["cls"], c["recall"], c["precision"], c["support"]) for c in hd["per_class"]])
     if "by_image_split_one_fold_FLAWED" in R:
         print(f"{key} BY-IMAGE (flawed): accuracy {R['by_image_split_one_fold_FLAWED']['accuracy']}")
     if "final" in R:
