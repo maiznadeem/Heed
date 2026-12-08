@@ -244,6 +244,16 @@ def prepare(cfg, store):
         held[f"cv{f}"] = sorted(df["subject"].iloc[va].unique())
         assert not set(held[f"cv{f}"]) & set(df["subject"].iloc[tr]), "driver leak"
         splits[f"cv{f}_tr"], splits[f"cv{f}_va"] = tr, va[hand[va]]
+    if DATA == "heed":                                   # the two real cars are never held out together
+        where = {s: f for f in range(cfg["folds"]) for s in held[f"cv{f}"] if s.startswith("ala_")}
+        if len(where) == 2 and len(set(where.values())) == 1:
+            f = where["ala_car2"]
+            g = (f + 1) % cfg["folds"]
+            rows = np.flatnonzero((df["subject"] == "ala_car2").values)
+            splits[f"cv{f}_va"], splits[f"cv{f}_tr"] = np.setdiff1d(splits[f"cv{f}_va"], rows), np.union1d(splits[f"cv{f}_tr"], rows)
+            splits[f"cv{g}_tr"], splits[f"cv{g}_va"] = np.setdiff1d(splits[f"cv{g}_tr"], rows), np.union1d(splits[f"cv{g}_va"], rows[hand[rows]])
+            held[f"cv{f}"].remove("ala_car2")
+            held[f"cv{g}"] = sorted(held[f"cv{g}"] + ["ala_car2"])
     # The 2024 split: StratifiedKFold on `subject`, so every driver is on both sides. One fold shows the inflation.
     tr, va = next(StratifiedKFold(n_splits=cfg["folds"], shuffle=True, random_state=cfg["seed"]).split(df, df["subject"]))
     splits["img0_tr"], splits["img0_va"] = tr, va[hand[va]]
