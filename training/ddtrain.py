@@ -149,6 +149,32 @@ def decode_videos(paths, store, out):
     return len(want)
 
 
+def person_crops(store):
+    """Replace every stored frame by a square crop around the largest person in it (the driver), so the backbone
+    sees the person more than the car. Frames where no person is found stay whole."""
+    from torchvision.models.detection import fasterrcnn_mobilenet_v3_large_fpn
+    dev = torch.device("cuda:0")
+    det = fasterrcnn_mobilenet_v3_large_fpn(weights="DEFAULT", box_score_thresh=0.5).to(dev).eval()
+    x = np.load(f"{SHM}/x{store}.npy", mmap_mode="r+")
+    found, pad = 0, 0.08 * store
+    with torch.no_grad():
+        for s in range(0, len(x), 128):
+            b = torch.from_numpy(np.array(x[s:s + 128])).to(dev).float() / 255
+            for i, o in enumerate(det(list(b))):
+                bx = o["boxes"][o["labels"] == 1]
+                if not len(bx):
+                    continue
+                x0, y0, x1, y1 = bx[((bx[:, 2] - bx[:, 0]) * (bx[:, 3] - bx[:, 1])).argmax()].tolist()
+                x0, y0, x1, y1 = int(max(0, x0 - pad)), int(max(0, y0 - pad)), int(min(store, x1 + pad)), int(min(store, y1 + pad))
+                if x1 - x0 < 24 or y1 - y0 < 24:
+                    continue
+                crop = F.interpolate(b[i:i + 1, :, y0:y1, x0:x1], size=(store, store), mode="bilinear")
+                x[s + i] = (crop[0] * 255).round().clamp(0, 255).byte().cpu().numpy()
+                found += 1
+    x.flush()
+    print(f"person crops: {found} of {len(x)} frames", flush=True)
+
+
 def heed_frames(cfg):
     """One table over the three sources. Columns: path, img, subject (one person), classname, source, kind, conf."""
     import pandas as pd
@@ -872,6 +898,7 @@ def main():
     ap.add_argument("--data", default="statefarm", help="write it as --data=vlogs for the vlog frames")
     ap.add_argument("--final-without", default=None, help="subjects to leave out of the shipped model, separated by ;")
     ap.add_argument("--save-features", action="store_true", help="probe mode: also write the frozen features")
+    ap.add_argument("--crop-person", action="store_true", help="probe mode: crop every frame to the largest person")
     ap.add_argument("--reuse", action="store_true", help="use the frames an earlier run prepared in this session")
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--seed", type=int, default=42)
@@ -925,6 +952,8 @@ def main():
         runs = dict(cfg=cfg, started=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), torch=torch.__version__,
                     gpus=[torch.cuda.get_device_name(i) for i in range(gpus)], models={})
         df, held, runs["prepare"] = prepare(cfg, 224 if REAL else 240)
+        if a.crop_person:
+            person_crops(224 if REAL else 240)
         for k in a.probe.split(","):
             runs["models"][k] = probe(k, df, held, cfg, t0, runs)
             json.dump(runs, open(f"{OUT}/runs_probe.json", "w"), indent=1)
