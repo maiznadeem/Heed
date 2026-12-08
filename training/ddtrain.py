@@ -80,7 +80,7 @@ def variant(key):
     name, _, opts = key.partition(":")
     arch, cfg = dict(ARCH[name]), {}
     if REAL:
-        arch["size"] = 160                                # the vlog frames are stored at 160 px
+        arch["size"] = 224                                # the real-video frames are stored at 224 px
     for k, v in (kv.split("=") for kv in opts.split("+") if kv):
         if k in arch:
             arch[k] = type(arch[k])(v)
@@ -94,7 +94,7 @@ def variant(key):
 def store_px(arch):
     """Side of the stored square. 240 lets libjpeg decode a 640x480 photo straight to half size."""
     if REAL:
-        return 160
+        return 224
     return 240 if arch["size"] <= 224 else 256
 
 
@@ -235,7 +235,9 @@ def prepare(cfg, store):
     # The 2024 split: StratifiedKFold on `subject`, so every driver is on both sides. One fold shows the inflation.
     tr, va = next(StratifiedKFold(n_splits=cfg["folds"], shuffle=True, random_state=cfg["seed"]).split(df, df["subject"]))
     splits["img0_tr"], splits["img0_va"] = tr, va[hand[va]]
-    splits["final_tr"], splits["final_va"] = np.arange(len(df)), np.arange(0)
+    # the shipped model may leave one person or car out, so footage of them stays unseen (--final-without)
+    splits["final_tr"] = np.flatnonzero((df["subject"] != cfg.get("final_without")).values)
+    splits["final_va"] = np.arange(0)
     np.savez(SHM + "/splits.npz", **splits)
     json.dump(cfg, open(SHM + "/cfg.json", "w"))
     open(f"{SHM}/ready{store}", "w").close()                 # the waiting training processes start now
@@ -537,7 +539,7 @@ def probe(key, df, held, cfg, t0, runs):
     started = time.time()
     feats = Features(spec["timm"], spec["size"]).to(dev).eval()
     t = time.time()
-    f = extract(feats, 160 if REAL else 240, spec["size"], dev)
+    f = extract(feats, 224 if REAL else 240, spec["size"], dev)
     torch.cuda.synchronize()
     extract_s = time.time() - t
     splits, oof, folds = np.load(SHM + "/splits.npz"), np.zeros((len(df), NC), np.float32), []
@@ -579,7 +581,9 @@ def probe(key, df, held, cfg, t0, runs):
     if cfg["final"]:
         need_onnx()
         import timm
-        w, b = fit_probe(f, y)                                               # all drivers: the shipped head
+        keep = torch.from_numpy((df["subject"] != cfg.get("final_without")).values).to(dev)
+        w, b = fit_probe(f[keep], y[keep])                                   # the shipped head
+        R["final_trained_without"] = cfg.get("final_without")
         timm.layers.set_fused_attn(False)                                    # plain attention exports cleanly
         clean = Features(spec["timm"], spec["size"], pretrained=False)
         clean.load_state_dict(feats.state_dict())
@@ -590,6 +594,7 @@ def probe(key, df, held, cfg, t0, runs):
         json.dump(dict(model=spec["timm"] + " (frozen) + linear probe", file=f"driver_{key}.onnx", input_name="frames",
                        output_name="logits", input="float32 NCHW RGB 0..255, frame squashed to size x size (bilinear)",
                        size=spec["size"], classes=CLASSES, labels=LABELS, temperature=R["temperature"],
+                       trained_without=cfg.get("final_without"),
                        held_out_driver_accuracy=R["held_out_drivers_pooled"]["accuracy"]),
                   open(f"{OUT}/driver_{key}.json", "w"), indent=1)
     hd = R["held_out_drivers_pooled"]
@@ -838,6 +843,7 @@ def main():
     ap.add_argument("--probe", default="", help="keys from PROBE: frozen backbone + linear probe, all folds")
     ap.add_argument("--language", action="store_true", help="CLIP with a head written by class descriptions, blended")
     ap.add_argument("--data", default="statefarm", help="write it as --data=vlogs for the vlog frames")
+    ap.add_argument("--final-without", default=None, help="a subject to leave out of the shipped model")
     ap.add_argument("--reuse", action="store_true", help="use the frames an earlier run prepared in this session")
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--seed", type=int, default=42)
@@ -861,7 +867,7 @@ def main():
     import shutil
     global SHM
     if "DD_SHM" not in os.environ:                       # a small /dev/shm cannot hold the frames: use /tmp then
-        if not os.path.isdir("/dev/shm") or shutil.disk_usage("/dev/shm").free < 8 << 30:
+        if not os.path.isdir("/dev/shm") or shutil.disk_usage("/dev/shm").free < (12 if REAL else 8) << 30:
             SHM = "/tmp/dd"
         os.environ["DD_SHM"] = SHM                       # the training processes inherit it
     os.environ["DD_DATA"] = DATA                         # the training processes inherit it
@@ -876,18 +882,19 @@ def main():
         os.makedirs(SHM + "/out")
     cfg = dict(smoke=a.smoke, seed=a.seed, folds=2 if a.smoke else a.folds, epochs=2 if a.smoke else a.epochs,
                bs=32 if a.smoke else a.bs, start_res=a.start_res, mix_prob=a.mix_prob, watch=a.watch,
-               contrast=not a.no_contrast, final=not a.no_final, reuse=a.reuse)
+               contrast=not a.no_contrast, final=not a.no_final, reuse=a.reuse,
+               final_without=a.final_without)
     gpus = torch.cuda.device_count()
     if a.language:
         runs = dict(cfg=cfg, started=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), torch=torch.__version__, models={})
-        df, held, runs["prepare"] = prepare(cfg, 160 if REAL else 240)
+        df, held, runs["prepare"] = prepare(cfg, 224 if REAL else 240)
         runs["models"]["language"] = language_head(df, held, cfg, runs)
         json.dump(runs, open(f"{OUT}/runs_language.json", "w"), indent=1)
         return print("DONE in", round((time.time() - t0) / 60, 2), "min")
     if a.probe:
         runs = dict(cfg=cfg, started=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), torch=torch.__version__,
                     gpus=[torch.cuda.get_device_name(i) for i in range(gpus)], models={})
-        df, held, runs["prepare"] = prepare(cfg, 160 if REAL else 240)
+        df, held, runs["prepare"] = prepare(cfg, 224 if REAL else 240)
         for k in a.probe.split(","):
             runs["models"][k] = probe(k, df, held, cfg, t0, runs)
             json.dump(runs, open(f"{OUT}/runs_probe.json", "w"), indent=1)
