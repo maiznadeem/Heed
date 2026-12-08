@@ -156,6 +156,18 @@ def heed_frames(cfg):
     assert hits, "Vlog frames not attached (heed-vlog-frames)."
     v = pd.read_csv(hits[0])
     v["classname"] = v["label"].map(VLOG_MAP)
+    ov = glob.glob(OUT + "/overrides.csv")                 # the blind second look at the labels that mattered most
+    if ov:
+        o = pd.read_csv(ov[0], dtype={"video": str}).rename(columns={"label": "new", "sure": "new_sure"})
+        v = v.merge(o, on=["video", "t"], how="left")
+        hit = v["new"].notna() & (v["kind"] == "sparse")
+        v.loc[hit, "classname"] = v.loc[hit, "new"]
+        v.loc[hit, "conf"] = v.loc[hit, "new_sure"].map({"yes": "high", "no": "low"})
+        sp = v["classname"].where(v["kind"] == "sparse")   # an in-between frame keeps a label only when both sides agree
+        before, after = sp.groupby(v["video"]).ffill(), sp.groupby(v["video"]).bfill()
+        dense = v["kind"] == "dense"
+        v.loc[dense, "classname"] = before.where(before == after)[dense]
+        print("label corrections applied:", int(hit.sum()), flush=True)
     v = v[v["classname"].notna()].rename(columns={"channel": "subject", "file": "img"})
     v["path"], v["source"] = os.path.dirname(hits[0]) + "/" + v["img"], "vlog"
     parts.append(v[["path", "img", "subject", "classname", "source", "kind", "conf"]])
