@@ -1,4 +1,6 @@
-# Distracted driver detector
+# Heed
+
+A driver-attention detector: live video in, what the driver is doing out. (Working name of the folder: DistractedDriver.)
 
 Takes a live camera or a video file of a driver, runs an ONNX image classifier on every frame, and shows what the
 driver is doing (10 classes) with the model's own confidence. Every number, label, bar, timeline segment and log
