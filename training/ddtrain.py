@@ -154,12 +154,12 @@ def person_crops(store):
     sees the person more than the car. Frames where no person is found stay whole."""
     from torchvision.models.detection import fasterrcnn_mobilenet_v3_large_fpn
     dev = torch.device("cuda:0")
-    det = fasterrcnn_mobilenet_v3_large_fpn(weights="DEFAULT", box_score_thresh=0.5).to(dev).eval()
+    det = fasterrcnn_mobilenet_v3_large_fpn(weights="DEFAULT", box_score_thresh=0.5, min_size=384, max_size=384).to(dev).eval()
     x = np.load(f"{SHM}/x{store}.npy", mmap_mode="r+")
     found, pad = 0, 0.08 * store
     with torch.no_grad():
-        for s in range(0, len(x), 128):
-            b = torch.from_numpy(np.array(x[s:s + 128])).to(dev).float() / 255
+        for s in range(0, len(x), 32):
+            b = torch.from_numpy(np.array(x[s:s + 32])).to(dev).float() / 255
             for i, o in enumerate(det(list(b))):
                 bx = o["boxes"][o["labels"] == 1]
                 if not len(bx):
