@@ -24,7 +24,7 @@ def client():
 @pytest.mark.parametrize("host", [f"127.0.0.1:{PORT}", f"localhost:{PORT}"])
 def test_http_own_host_ok(client, host):
     r = client.get("/", headers={"host": host})
-    assert r.status_code == 200 and "Distracted driver" in r.text
+    assert r.status_code == 200 and "<title>Heed</title>" in r.text
 
 
 @pytest.mark.parametrize("host", ["evil.example:4873", f"127.0.0.1:{PORT + 1}", "127.0.0.1", "localhost", "attacker.test"])
