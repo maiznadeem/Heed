@@ -468,6 +468,112 @@ def probe(key, df, held, cfg, t0, runs):
     return R
 
 
+# ---------------------------------------------------------------- language head: CLIP, class descriptions, a blend
+
+PROMPTS = [   # what each class looks like, in plain English; the text tower turns these into a classifier
+    ["a driver with both hands on the steering wheel, looking at the road", "a person driving a car attentively",
+     "a person driving safely with their hands on the wheel"],
+    ["a driver texting on a phone held in their right hand", "a person typing on a smartphone with the right hand while driving"],
+    ["a driver holding a phone to their right ear", "a person talking on a cell phone held in the right hand while driving"],
+    ["a driver texting on a phone held in their left hand", "a person typing on a smartphone with the left hand while driving"],
+    ["a driver holding a phone to their left ear", "a person talking on a cell phone held in the left hand while driving"],
+    ["a driver reaching to the dashboard to adjust the radio", "a person operating the car's centre console while driving"],
+    ["a driver drinking from a cup", "a person drinking from a bottle while driving"],
+    ["a driver turning around and reaching into the back seat", "a person reaching behind the seat while driving"],
+    ["a driver fixing their hair", "a person applying makeup while driving", "a driver touching their face and looking in the mirror"],
+    ["a driver turned towards the passenger and talking", "a person driving while looking at and talking to the passenger"],
+]
+TEMPLATES = ["{}", "a photo of {}", "a photo taken inside a car of {}"]
+ALPHAS = [0.0, 0.25, 0.5, 0.75, 1.0]      # 0 = class descriptions only, 1 = the head trained on the photos only
+
+
+class ClipEmbed(nn.Module):
+    """CLIP ViT-B/16 image tower. Input: float RGB 0..255, 224 x 224. Output: unit-length 512-d embedding."""
+    def __init__(self, pretrained=True):
+        super().__init__()
+        import timm
+        self.net = timm.create_model("vit_base_patch16_clip_224.openai", pretrained=pretrained)
+        pc = self.net.pretrained_cfg
+        self.register_buffer("mean", torch.tensor(pc["mean"]).view(1, 3, 1, 1) * 255)
+        self.register_buffer("std", torch.tensor(pc["std"]).view(1, 3, 1, 1) * 255)
+
+    def forward(self, x):
+        return F.normalize(self.net((x - self.mean) / self.std), dim=-1)
+
+
+def fit_head(e, y, w0, pull=0.1):
+    """Logistic regression on unit embeddings, started at the language head w0 and pulled back towards it."""
+    w = w0.clone().requires_grad_(True)
+    b = torch.zeros(10, device=e.device, requires_grad=True)
+    opt = torch.optim.LBFGS([w, b], lr=1.0, max_iter=300, history_size=20, line_search_fn="strong_wolfe")
+
+    def closure():
+        opt.zero_grad()
+        loss = F.cross_entropy(e @ w.t() + b, y) + pull * ((w - w0) ** 2).mean()
+        loss.backward()
+        return loss
+    opt.step(closure)
+    return w.detach(), b.detach()
+
+
+def language_head(df, held, cfg, runs):
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "open_clip_torch"])
+    import open_clip
+    dev, yn = torch.device("cuda:0"), df["y"].values
+    y = torch.from_numpy(yn).to(dev)
+    started = time.time()
+    emb = ClipEmbed().to(dev).eval()
+    e = extract(emb, 240, 224, dev)
+    e = F.normalize(e, dim=-1)
+    with torch.no_grad():                                                    # the text tower writes the first classifier
+        full, _, _ = open_clip.create_model_and_transforms("ViT-B-16", pretrained="openai")
+        full, tok = full.to(dev).eval(), open_clip.get_tokenizer("ViT-B-16")
+        rows = []
+        for texts in PROMPTS:
+            t = F.normalize(full.encode_text(tok([tp.format(p) for p in texts for tp in TEMPLATES]).to(dev)).float(), dim=-1)
+            rows.append(F.normalize(t.mean(0), dim=-1))
+        w_text = torch.stack(rows) * float(full.logit_scale.exp())           # [10, 512], CLIP's own scale
+        disk = np.load(f"{SHM}/x240.npy", mmap_mode="r")                     # the two image towers must agree
+        x = F.interpolate(torch.from_numpy(np.array(disk[:32])).to(dev).float(), size=(224, 224), mode="bilinear", antialias=True)
+        ref = F.normalize(full.encode_image((x - emb.mean) / emb.std).float(), dim=-1)
+        agree = float((ref * e[:32]).sum(-1).min())
+        del full
+    splits = np.load(SHM + "/splits.npz")
+    oof = {a: np.zeros((len(df), 10), np.float32) for a in ALPHAS}
+    for k in range(cfg["folds"]):
+        tr, va = (torch.from_numpy(splits[f"cv{k}_{s}"]).to(dev) for s in ("tr", "va"))
+        w, b = fit_head(e[tr], y[tr], w_text)
+        for a in ALPHAS:
+            oof[a][va.cpu().numpy()] = (e[va] @ ((1 - a) * w_text + a * w).t() + a * b).cpu().numpy()
+    cv_seconds = runs["prepare"]["seconds"] + (time.time() - started)
+    w, b = fit_head(e, y, w_text)                                            # all drivers: the shipped heads
+    heads, table = {}, []
+    for a in ALPHAS:
+        temp = temperature(oof[a], yn)
+        m = report(oof[a], yn)
+        table.append(dict(alpha=a, held_out_accuracy=m["accuracy"], macro_f1=m["macro_f1"], log_loss=m["log_loss"],
+                          temperature=round(temp, 4), per_class_recall=[c["recall"] for c in m["per_class"]]))
+        heads[str(a)] = dict(W=((1 - a) * w_text + a * w).cpu().tolist(), b=(a * b).cpu().tolist(), temperature=round(temp, 4),
+                             held_out_driver_accuracy=m["accuracy"])
+        print(f"LANGUAGE alpha {a}: held-out accuracy {m['accuracy']} macro-F1 {m['macro_f1']} log loss {m['log_loss']}", flush=True)
+    need_onnx()
+    import timm
+    timm.layers.set_fused_attn(False)
+    clean = ClipEmbed(pretrained=False)
+    clean.load_state_dict(emb.state_dict())
+    onnx = export_module(clean.eval(), 224, "clip_embed", df.sample(min(64, len(df)), random_state=0))
+    onnx.pop("accuracy_on_64_training_frames_via_app_preprocessing")
+    json.dump(dict(embed="clip_embed.onnx", note="logits = embedding @ W.T + b; alpha 0 = class descriptions only "
+                   "(no competition photo touched that head), alpha 1 = trained on the photos", classes=CLASSES, labels=LABELS,
+                   prompts=PROMPTS, templates=TEMPLATES, heads=heads), open(f"{OUT}/clip_heads.json", "w"))
+    R = dict(kind="CLIP ViT-B/16 image tower (frozen) + language head blended with a trained head", table=table,
+             image_towers_agree_min_cosine=round(agree, 4), onnx=onnx,
+             time=dict(cross_validation_wall_seconds=round(cv_seconds, 1),
+                       times_faster_than_2024=round(BASELINE_2024["seconds"] / cv_seconds, 1)))
+    print(f"LANGUAGE towers agree (min cosine) {agree:.4f} | cross-validation {cv_seconds:.1f}s | {onnx}", flush=True)
+    return R
+
+
 class Deploy(nn.Module):
     """Input: float32 NCHW, RGB, 0..255, already squashed to size x size. Output: logits."""
     def __init__(self, net):
@@ -563,6 +669,7 @@ def main():
     ap.add_argument("--models", default="b0", help="one model key from ARCH")
     ap.add_argument("--race", default="", help="several keys: train one held-out fold of each and compare")
     ap.add_argument("--probe", default="", help="keys from PROBE: frozen backbone + linear probe, all folds")
+    ap.add_argument("--language", action="store_true", help="CLIP with a head written by class descriptions, blended")
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--folds", type=int, default=5)
@@ -594,6 +701,12 @@ def main():
                bs=32 if a.smoke else a.bs, start_res=a.start_res, mix_prob=a.mix_prob, watch=a.watch,
                contrast=not a.no_contrast, final=not a.no_final)
     gpus = torch.cuda.device_count()
+    if a.language:
+        runs = dict(cfg=cfg, started=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), torch=torch.__version__, models={})
+        df, held, runs["prepare"] = prepare(cfg, 240)
+        runs["models"]["language"] = language_head(df, held, cfg, runs)
+        json.dump(runs, open(f"{OUT}/runs_language.json", "w"), indent=1)
+        return print("DONE in", round((time.time() - t0) / 60, 2), "min")
     if a.probe:
         runs = dict(cfg=cfg, started=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), torch=torch.__version__,
                     gpus=[torch.cuda.get_device_name(i) for i in range(gpus)], models={})

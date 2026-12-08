@@ -125,3 +125,29 @@ Each run writes `<out>/<YYYYMMDD-HHMMSS>-<source>/` (default `--out`:
 
 ONNX Runtime runs on the CPU provider with 4 intra-op threads and 1 inter-op thread (`ddd/config.py`; the provider
 list there is where DirectML would be added).
+
+## Training (`training/ddtrain.py`, runs on a Kaggle GPU notebook)
+
+One file: prepare, train, score, export. `training/make_notebook.py OUT.ipynb <arguments>` wraps it in a notebook.
+The competition data stays on Kaggle; keep the notebook and its outputs private.
+
+- **Honest:** five folds split by driver, so every score is on drivers the model never saw. The epoch count is
+  fixed and the last weights are used, so the held-out drivers choose nothing. One fold of the old by-image
+  split is run beside it only to show how much that split inflates the score.
+- **Fast:** every JPEG is decoded once into a uint8 tensor that lives on the GPU. There is no data loader:
+  batches are indexed out of that tensor and augmented on the GPU. Folds run one process per GPU. Training
+  starts at low resolution and ends at full resolution.
+
+```
+python ddtrain.py --models b0            # fine-tune one backbone, all folds, export ONNX (keys in ARCH)
+python ddtrain.py --race r18,b0,reg      # one held-out fold of each: accuracy against seconds
+python ddtrain.py --probe dinob,clip     # frozen backbone + one trained layer: one feature pass serves all folds
+python ddtrain.py --language             # CLIP with a head written from class descriptions, blended with a trained head
+python ddtrain.py --models b0 --smoke    # a tiny end-to-end check
+```
+
+A model key takes overrides, for example `r18:epochs=5+bs=256+lr=3e-3`.
+
+`--language` writes `clip_embed.onnx` and `clip_heads.json`; `tools/build_head_model.py` joins the embedding
+model and one head into a pair the app can load. The head at alpha 0 is built from the class descriptions
+alone: no competition photo is involved in it.
