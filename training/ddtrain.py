@@ -19,6 +19,7 @@ import json
 import math
 import os
 import random
+import shutil
 import subprocess
 import sys
 import threading
@@ -564,6 +565,10 @@ def probe(key, df, held, cfg, t0, runs):
     f = extract(feats, 224 if REAL else 240, spec["size"], dev)
     torch.cuda.synchronize()
     extract_s = time.time() - t
+    if cfg.get("save_features"):                         # for experiments off the GPU: features, frame table, folds
+        np.save(f"{OUT}/feat_{key}.npy", f.half().cpu().numpy())
+        df.drop(columns=["path"]).to_csv(f"{OUT}/frames.csv", index=False)
+        shutil.copy(SHM + "/splits.npz", f"{OUT}/splits.npz")
     splits, oof, folds = np.load(SHM + "/splits.npz"), np.zeros((len(df), NC), np.float32), []
     t = time.time()
     for k in range(cfg["folds"]):
@@ -866,6 +871,7 @@ def main():
     ap.add_argument("--language", action="store_true", help="CLIP with a head written by class descriptions, blended")
     ap.add_argument("--data", default="statefarm", help="write it as --data=vlogs for the vlog frames")
     ap.add_argument("--final-without", default=None, help="subjects to leave out of the shipped model, separated by ;")
+    ap.add_argument("--save-features", action="store_true", help="probe mode: also write the frozen features")
     ap.add_argument("--reuse", action="store_true", help="use the frames an earlier run prepared in this session")
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--seed", type=int, default=42)
@@ -907,7 +913,7 @@ def main():
     cfg = dict(smoke=a.smoke, seed=a.seed, folds=2 if a.smoke else a.folds, epochs=2 if a.smoke else a.epochs,
                bs=32 if a.smoke else a.bs, start_res=a.start_res, mix_prob=a.mix_prob, watch=a.watch,
                contrast=not a.no_contrast, final=not a.no_final, reuse=a.reuse,
-               final_without=a.final_without)
+               final_without=a.final_without, save_features=a.save_features)
     gpus = torch.cuda.device_count()
     if a.language:
         runs = dict(cfg=cfg, started=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), torch=torch.__version__, models={})
