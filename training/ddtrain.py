@@ -236,7 +236,7 @@ def prepare(cfg, store):
     tr, va = next(StratifiedKFold(n_splits=cfg["folds"], shuffle=True, random_state=cfg["seed"]).split(df, df["subject"]))
     splits["img0_tr"], splits["img0_va"] = tr, va[hand[va]]
     # the shipped model may leave one person or car out, so footage of them stays unseen (--final-without)
-    splits["final_tr"] = np.flatnonzero((df["subject"] != cfg.get("final_without")).values)
+    splits["final_tr"] = np.flatnonzero((~df["subject"].isin(str(cfg.get("final_without") or "").split(";"))).values)
     splits["final_va"] = np.arange(0)
     np.savez(SHM + "/splits.npz", **splits)
     json.dump(cfg, open(SHM + "/cfg.json", "w"))
@@ -581,7 +581,7 @@ def probe(key, df, held, cfg, t0, runs):
     if cfg["final"]:
         need_onnx()
         import timm
-        keep = torch.from_numpy((df["subject"] != cfg.get("final_without")).values).to(dev)
+        keep = torch.from_numpy((~df["subject"].isin(str(cfg.get("final_without") or "").split(";"))).values).to(dev)
         w, b = fit_probe(f[keep], y[keep])                                   # the shipped head
         R["final_trained_without"] = cfg.get("final_without")
         timm.layers.set_fused_attn(False)                                    # plain attention exports cleanly
@@ -843,7 +843,7 @@ def main():
     ap.add_argument("--probe", default="", help="keys from PROBE: frozen backbone + linear probe, all folds")
     ap.add_argument("--language", action="store_true", help="CLIP with a head written by class descriptions, blended")
     ap.add_argument("--data", default="statefarm", help="write it as --data=vlogs for the vlog frames")
-    ap.add_argument("--final-without", default=None, help="a subject to leave out of the shipped model")
+    ap.add_argument("--final-without", default=None, help="subjects to leave out of the shipped model, separated by ;")
     ap.add_argument("--reuse", action="store_true", help="use the frames an earlier run prepared in this session")
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--seed", type=int, default=42)
@@ -871,14 +871,16 @@ def main():
             SHM = "/tmp/dd"
         os.environ["DD_SHM"] = SHM                       # the training processes inherit it
     os.environ["DD_DATA"] = DATA                         # the training processes inherit it
-    if a.reuse:
-        SHM = next((c for c in ("/dev/shm/dd", "/tmp/dd") if os.path.exists(c + "/df.csv")), SHM)
+    kept = [c for c in ("/dev/shm/dd", "/tmp/dd") if os.path.exists(c + "/df.csv")]
+    if a.reuse and kept:                                 # the frames prepared last, wherever they were put
+        SHM = max(kept, key=lambda c: os.path.getmtime(c + "/df.csv"))
         os.environ["DD_SHM"] = SHM
     if a.reuse and os.path.exists(SHM + "/df.csv"):
         for f in glob.glob(SHM + "/ready*") + glob.glob(SHM + "/out/*"):
             os.remove(f)
     else:
-        shutil.rmtree(SHM, ignore_errors=True)
+        for c in {SHM, "/dev/shm/dd", "/tmp/dd"}:           # nothing stale is left behind, in RAM or on disk
+            shutil.rmtree(c, ignore_errors=True)
         os.makedirs(SHM + "/out")
     cfg = dict(smoke=a.smoke, seed=a.seed, folds=2 if a.smoke else a.folds, epochs=2 if a.smoke else a.epochs,
                bs=32 if a.smoke else a.bs, start_res=a.start_res, mix_prob=a.mix_prob, watch=a.watch,
