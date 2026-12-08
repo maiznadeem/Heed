@@ -1,7 +1,7 @@
 """FastAPI app: the page, and one WebSocket that carries each frame's JPEG with that frame's state.
 
 Wire format
-- text  {"type":"hello", ...}            on connect: model JSON, source, labels, config, crop, last 60 s, last events
+- text  {"type":"hello", ...}            on connect: model JSON, source, classes/labels/short/tones, config, crop, last 60 s, last events
 - text  {"type":"status","status":...}   running | paused | ended | error
 - binary  [4-byte big-endian n][n bytes UTF-8 JSON state][JPEG of that exact frame]
 
@@ -18,6 +18,7 @@ from fastapi import FastAPI, WebSocket
 from fastapi.staticfiles import StaticFiles
 
 from . import config
+from .model import class_info
 
 QUEUE_SOFT_MAX = 4
 
@@ -47,7 +48,7 @@ class Client:
 
 def make_hello(meta: dict, source: dict, smoothing: dict, crop: dict) -> dict:
     """The static part of hello. Built from the live objects, or from a session.json by the renderer."""
-    return {"model": meta, "standin": bool(meta.get("standin", False)), "labels": list(meta["labels"]),
+    return {"model": meta, "standin": bool(meta.get("standin", False)), **class_info(meta),   # classes, labels, short, tones
             "source": {k: source.get(k) for k in ("name", "kind", "fps", "width", "height")},
             "crop": crop,
             "config": {**smoothing, "timeline_seconds": config.TIMELINE_SECONDS, "log_events": config.LOG_EVENTS}}

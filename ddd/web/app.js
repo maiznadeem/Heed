@@ -29,9 +29,11 @@ const clock = RENDER ? (() => {
   };
 })() : {after: (ms, fn) => setTimeout(fn, ms), nextFrame: fn => requestAnimationFrame(fn)};
 
-const COLORS = ['var(--safe)', 'var(--phone)', 'var(--phone)', 'var(--phone)', 'var(--phone)',
-  'var(--radio)', 'var(--drink)', 'var(--reach)', 'var(--hair-c)', 'var(--passenger)'];
-const SHORT = ['Safe', 'Texting, R', 'Phone, R', 'Texting, L', 'Phone, L', 'Radio', 'Drinking', 'Reaching', 'Hair, makeup', 'Passenger'];
+// The class list (labels, short names, tones) comes from the server's hello. A tone picks the colour; the n-th "warn"
+// class takes the n-th warn colour, so the State Farm ten keep their own colours.
+const TONE = {ok: 'var(--safe)', phone: 'var(--phone)', idle: 'var(--idle)'};
+const WARN = ['var(--radio)', 'var(--drink)', 'var(--reach)', 'var(--hair-c)', 'var(--passenger)'];
+const tonesToColors = tones => { let w = 0; return tones.map(t => TONE[t] || WARN[w++ % WARN.length]); };
 const NOT_SURE = -1, UNSURE_COLOR = 'var(--unsure)', UNSURE_LABEL = 'Not sure';
 const AGE_OPACITY = [1, .8, .62, .46, .32, .2];
 
@@ -39,16 +41,17 @@ const $ = id => document.getElementById(id);
 const fmt = s => { s = Math.max(0, Math.floor(s)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
 const f2 = p => p.toFixed(2);
 
-let labels = [], windowSec = 60, logMax = 6;
-const color = i => i === NOT_SURE ? UNSURE_COLOR : COLORS[i];
+let labels = [], shorts = [], colors = [], windowSec = 60, logMax = 6;
+const color = i => i === NOT_SURE ? UNSURE_COLOR : colors[i];
 const label = i => i === NOT_SURE ? UNSURE_LABEL : labels[i];
-const short = i => i === NOT_SURE ? UNSURE_LABEL : SHORT[i];
+const short = i => i === NOT_SURE ? UNSURE_LABEL : shorts[i];
 
 /* ---------------- class stack ---------------- */
 function buildStack() {
   const st = $('stack'); st.textContent = '';
+  st.style.setProperty('--rows', labels.length);
   labels.forEach((name, k) => {
-    const d = document.createElement('div'); d.className = 'cls'; d.style.setProperty('--c', COLORS[k]);
+    const d = document.createElement('div'); d.className = 'cls'; d.style.setProperty('--c', colors[k]);
     d.innerHTML = `<span class="n"></span><span class="p mono">0.00</span><div class="b"><i style="width:.5%"></i></div>`;
     d.querySelector('.n').textContent = name;
     st.appendChild(d);
@@ -208,7 +211,7 @@ let ws = null, pending = null, busy = false, retry = 500;
 const pendingEvents = [];
 
 function onHello(h) {
-  labels = h.labels; windowSec = h.config.timeline_seconds; logMax = h.config.log_events;
+  labels = h.labels; shorts = h.short; colors = tonesToColors(h.tones); windowSec = h.config.timeline_seconds; logMax = h.config.log_events;
   const key = h.source.name + '|' + h.model.model;
   if (key !== sourceKey) { needFade = !(RENDER && sourceKey === null); sourceKey = key; }   // a film starts on the picture
   $('src').textContent = h.source.name;

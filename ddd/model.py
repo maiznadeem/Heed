@@ -33,6 +33,31 @@ def softmax(logits: np.ndarray, temperature: float = 1.0) -> np.ndarray:
     return e / e.sum()
 
 
+STATE_FARM = [f"c{i}" for i in range(10)]
+STATE_FARM_SHORT = ["Safe", "Texting, R", "Phone, R", "Texting, L", "Phone, L", "Radio", "Drinking", "Reaching",
+                    "Hair, makeup", "Passenger"]
+STATE_FARM_TONES = ["ok"] + ["phone"] * 4 + ["warn"] * 5   # the page gives each "warn" class its own colour in order
+TONES = ("ok", "phone", "warn", "idle")   # ok = attentive, idle = neither attentive nor distracted, others = distracted
+
+
+def class_info(meta: dict) -> dict:
+    """The model's class list for the page and the tools: ids, display names, short names and tones.
+    `classes` defaults to c0..c(n-1); `short` defaults to today's short names for the State Farm ten, else `labels`;
+    `tones` is derived from the ids when missing."""
+    labels = list(meta["labels"])
+    classes = list(meta.get("classes") or [f"c{i}" for i in range(len(labels))])
+    short = list(meta.get("short") or (STATE_FARM_SHORT if classes == STATE_FARM else labels))
+    tones = meta.get("tones")
+    if not tones:
+        tones = STATE_FARM_TONES if classes == STATE_FARM else [
+            "ok" if c in ("attentive", "safe", "c0") else "phone" if "phone" in c else "idle" if c == "no_driver" else "warn"
+            for c in classes]
+    tones = list(tones)
+    if not len(classes) == len(labels) == len(short) == len(tones) or not set(tones) <= set(TONES):
+        raise ValueError(f"model classes/labels/short/tones disagree: {classes}, {labels}, {short}, {tones}")
+    return {"classes": classes, "labels": labels, "short": short, "tones": tones}
+
+
 def resolve(model_arg: str | Path) -> tuple[Path, Path]:
     """`models/<name>` (with or without .onnx/.json) -> (onnx path, json path)."""
     p = Path(model_arg)
@@ -57,7 +82,8 @@ class Model:
         self.onnx_path, self.json_path = resolve(model_arg)
         self.meta = json.loads(self.json_path.read_text(encoding="utf-8"))
         self.size = int(self.meta["size"])
-        self.labels = list(self.meta["labels"])
+        self.info = class_info(self.meta)
+        self.labels = self.info["labels"]
         self.temperature = float(self.meta.get("temperature") or 1.0)
         self.standin = bool(self.meta.get("standin", False))
         so = ort.SessionOptions()

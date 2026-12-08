@@ -1,8 +1,9 @@
 """python -m ddd.measure --labels <json> --sessions <dir with session folders> --out <dir>
 
 Scores recorded sessions against labelled footage. The labels file has the shape of footage/sources.json:
-{"clips": [{"file": "<video file name>", "segments": [{"start_s", "end_s", "class": "c0".."c9", "note"}]}]}
-(segments with any other class, e.g. "none", are not scored). A session belongs to a clip when its source file name
+{"clips": [{"file": "<video file name>", "segments": [{"start_s", "end_s", "class": "<class id>", "note"}]}]}
+where a class id is one of the model's `classes` from the sessions' recorded model JSON ("c0".."c9" for the State Farm
+models, e.g. "phone" for others); segments with any other class, e.g. "none", are not scored. A session belongs to a clip when its source file name
 equals the clip's file; with several sessions of one clip the newest is used. A frame is inside a segment when its
 position in the clip, src_frame / fps, is in [start_s, end_s).
 
@@ -14,14 +15,15 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from .model import STATE_FARM, class_info
+
 NOT_SURE = -1
-N = 10
 
 
-def class_index(c: str) -> int | None:
-    if isinstance(c, str) and len(c) == 2 and c[0] == "c" and c[1].isdigit():
-        return int(c[1])
-    return None
+def class_index(c: str, classes: list[str]) -> int | None:
+    """A segment's class id -> its index in the model's class list ("c0".."c9" for the State Farm models, ids such as
+    "phone" for others). A "c<k>" label is never mapped onto another model's k-th class: the meanings differ."""
+    return classes.index(c) if c in classes else None
 
 
 def find_sessions(root: Path) -> dict[str, Path]:
@@ -36,23 +38,34 @@ def find_sessions(root: Path) -> dict[str, Path]:
 
 def measure(labels: dict, sessions_root: Path) -> dict:
     by_clip = find_sessions(sessions_root)
+    todo, missing, models = [], [], {}
+    for clip in labels["clips"]:
+        if not clip.get("segments"):
+            continue
+        d = by_clip.get(clip["file"])
+        if d is None:
+            missing.append(clip)
+            continue
+        session = json.loads((d / "session.json").read_text(encoding="utf-8"))
+        models[session["model_sha256"]] = session["model"]
+        todo.append((clip, d, session))
+    if len(models) > 1:
+        raise SystemExit(f"sessions come from {len(models)} different models; measure one model at a time")
+    meta = next(iter(models.values()), {})
+    info = class_info(meta) if meta.get("labels") else {"classes": list(STATE_FARM), "labels": [None] * 10}
+    classes, N = info["classes"], len(info["classes"])
+
     frames = [0] * N
     raw_cm = [[0] * N for _ in range(N)]           # true x raw top-1
     shown_cm = [[0] * (N + 1) for _ in range(N)]   # true x shown, last column = Not sure
     seconds, clips_with = [0.0] * N, [set() for _ in range(N)]
-    used, missing, models = [], [], {}
+    used = []
 
-    for clip in labels["clips"]:
-        segs = [(s, class_index(s["class"])) for s in clip.get("segments", [])]
+    for clip, d, session in todo:
+        segs = [(s, class_index(s["class"], classes)) for s in clip["segments"]]
         segs = [(s, c) for s, c in segs if c is not None]
         if not segs:
             continue
-        d = by_clip.get(clip["file"])
-        if d is None:
-            missing.append(clip["file"])
-            continue
-        session = json.loads((d / "session.json").read_text(encoding="utf-8"))
-        models[session["model_sha256"]] = session["model"]
         fps = session["source"]["fps"]
         rows = [json.loads(l) for l in (d / "frames.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
         n_used = 0
@@ -67,10 +80,7 @@ def measure(labels: dict, sessions_root: Path) -> dict:
                     shown_cm[c][N if r["shown"] == NOT_SURE else r["shown"]] += 1
                     n_used += 1
         used.append({"clip": clip["file"], "session": d.name, "frames_scored": n_used, "crop": session.get("crop")})
-
-    if len(models) > 1:
-        raise SystemExit(f"sessions come from {len(models)} different models; measure one model at a time")
-    meta = next(iter(models.values()), {})
+    missing = [c["file"] for c in missing if any(class_index(s["class"], classes) is not None for s in c["segments"])]
 
     def ratio(a, b):
         return round(a / b, 4) if b else None
@@ -80,7 +90,7 @@ def measure(labels: dict, sessions_root: Path) -> dict:
         raw_pred = sum(raw_cm[t][c] for t in range(N))
         shown_pred = sum(shown_cm[t][c] for t in range(N))
         per_class.append({
-            "class": f"c{c}", "label": (meta.get("labels") or [None] * N)[c], "footage": frames[c] > 0,
+            "class": classes[c], "label": info["labels"][c], "footage": frames[c] > 0,
             "frames": frames[c], "seconds": round(seconds[c], 2), "clips": len(clips_with[c]),
             "raw_hits": raw_cm[c][c], "shown_hits": shown_cm[c][c], "shown_not_sure": shown_cm[c][N],
             "raw_predicted": raw_pred, "shown_predicted": shown_pred,
@@ -124,13 +134,15 @@ def to_markdown(m: dict) -> str:
         else:
             L.append(f"| {c['class']} | {c['label']} | {c['seconds']:.1f} | {c['clips']} | {c['frames']} | {f(c['raw_recall'])} | "
                      f"{f(c['raw_precision'])} | {f(c['shown_recall'])} | {f(c['shown_precision'])} | {c['shown_not_sure']} |")
+    ids = [c["class"] for c in m["per_class"]]
+    N = len(ids)
     for title, cm, extra in (("Shown state", m["shown_confusion"], True), ("Raw top-1", m["raw_confusion"], False)):
         L += ["", f"## Confusion, {title.lower()} (rows: true class, columns: {title.lower()}; frames)", "",
-              "| true \\ predicted | " + " | ".join(f"c{k}" for k in range(N)) + (" | Not sure |" if extra else " |"),
+              "| true \\ predicted | " + " | ".join(ids) + (" | Not sure |" if extra else " |"),
               "|---" * (N + 1 + extra) + "|"]
         for t in range(N):
             cells = " | ".join(str(v) for v in cm[t]) if m["per_class"][t]["footage"] else " | ".join(["-"] * (N + extra))
-            L.append(f"| c{t}{'' if m['per_class'][t]['footage'] else ' (no footage)'} | {cells} |")
+            L.append(f"| {ids[t]}{'' if m['per_class'][t]['footage'] else ' (no footage)'} | {cells} |")
     L += ["", "## Clips", ""] + [f"- {u['clip']}: session `{u['session']}`, {u['frames_scored']} frames scored, crop "
                                   f"{(u['crop'] or {}).get('mode', 'none (pre-crop session)')}" for u in m["clips"]]
     if m["clips_without_session"]:

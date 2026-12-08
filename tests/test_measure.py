@@ -5,19 +5,20 @@ import pytest
 from ddd.measure import measure, to_markdown
 
 
-def onehot(k):
-    return [0.91 if j == k else 0.01 for j in range(10)]
+def onehot(k, n=10):
+    return [0.91 if j == k else 0.01 for j in range(n)]
 
 
-def write_session(folder, file, fps, rows, standin=True):
+def write_session(folder, file, fps, rows, standin=True, model=None):
     folder.mkdir(parents=True)
+    model = model or {"model": "toy", "labels": [f"L{k}" for k in range(10)], "standin": standin}
     session = {"source": {"kind": "file", "path": f"C:/clips/{file}", "fps": fps}, "model_sha256": "ab" * 32,
-               "model": {"model": "toy", "labels": [f"L{k}" for k in range(10)], "standin": standin},
-               "crop": {"mode": "4:3"}}
+               "model": model, "crop": {"mode": "4:3"}}
     (folder / "session.json").write_text(json.dumps(session), encoding="utf-8")
+    n = len(model["labels"])
     with open(folder / "frames.jsonl", "w", encoding="utf-8") as f:
         for i, (raw, shown) in enumerate(rows):
-            f.write(json.dumps({"i": i, "t": i / fps, "src_frame": i, "probs_raw": onehot(raw), "shown": shown}) + "\n")
+            f.write(json.dumps({"i": i, "t": i / fps, "src_frame": i, "probs_raw": onehot(raw, n), "shown": shown}) + "\n")
 
 
 @pytest.fixture()
@@ -70,3 +71,22 @@ def test_no_footage_is_not_zero(result):
     md = to_markdown(result)
     assert "| c6 | L6 | no footage |" in md and "| c3 | L3 | no footage |" in md
     assert "meaningless" in md and "toy" in md
+
+
+def test_class_list_from_the_model(tmp_path):
+    seven = ["attentive", "phone", "eat_drink", "groom", "away", "yawn", "no_driver"]
+    model = {"model": "seven", "classes": seven, "labels": [s.title() for s in seven]}
+    # 10 fps, 2 s: frames 0-9 labelled phone, frames 10-19 labelled no_driver
+    rows = [(1, 1)] * 8 + [(0, 1)] * 2 + [(6, -1)] * 3 + [(6, 6)] * 7
+    write_session(tmp_path / "s" / "20260101-000000-a", "a.mp4", 10, rows, model=model)
+    labels = {"clips": [{"file": "a.mp4", "segments": [
+        {"start_s": 0.0, "end_s": 1.0, "class": "phone"}, {"start_s": 1.0, "end_s": 2.0, "class": "no_driver"},
+        {"start_s": 2.0, "end_s": 3.0, "class": "c1"}]}]}   # not one of this model's classes: not scored
+    m = measure(labels, tmp_path / "s")
+    c = {r["class"]: r for r in m["per_class"]}
+    assert list(c) == seven and c["phone"]["label"] == "Phone" and m["frames_scored"] == 20
+    assert c["phone"]["raw_hits"] == 8 and c["phone"]["shown_hits"] == 10 and c["attentive"]["raw_predicted"] == 2
+    assert c["no_driver"]["shown_hits"] == 7 and c["no_driver"]["shown_not_sure"] == 3
+    assert len(m["shown_confusion"]) == 7 and len(m["shown_confusion"][0]) == 8 and len(m["raw_confusion"][0]) == 7
+    md = to_markdown(m)
+    assert "| true \\ predicted | attentive | phone | eat_drink |" in md and "| eat_drink (no footage) |" in md
