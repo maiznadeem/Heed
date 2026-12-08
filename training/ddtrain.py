@@ -33,11 +33,22 @@ CLASSES = ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"]
 LABELS = ["Safe driving", "Texting, right hand", "On the phone, right hand", "Texting, left hand",
           "On the phone, left hand", "Operating the radio", "Drinking", "Reaching behind",
           "Hair and makeup", "Talking to passenger"]
-DATA = "vlogs" if os.environ.get("DD_DATA") == "vlogs" or "--data=vlogs" in sys.argv else "statefarm"
+DATA = next((d for d in ("vlogs", "heed") if os.environ.get("DD_DATA") == d or f"--data={d}" in sys.argv), "statefarm")
+REAL = DATA != "statefarm"      # frames of real front-view video rather than the competition photos
 if DATA == "vlogs":   # frames of real front-view video (Creative Commons vlogs): the behaviours that footage supports
     CLASSES = ["safe", "talking", "eat_drink", "groom", "phone"]
     LABELS = ["Safe driving", "Talking, hands off the wheel", "Eating or drinking", "Hair and makeup", "Phone in hand"]
     VLOG_MAP = dict(c0="safe", cam="talking", c6="eat_drink", c8="groom", c1="phone", c2="phone", c3="phone", c4="phone")
+if DATA == "heed":    # every clean front-view source together: vlogs + Ala Mahlak (CC BY 4.0) + Driver Activity (CC BY-SA 4.0)
+    CLASSES = ["attentive", "phone", "eat_drink", "groom", "away", "yawn", "no_driver"]
+    LABELS = ["Attentive", "On the phone", "Eating or drinking", "Hair and makeup", "Looking away", "Yawning",
+              "No driver in view"]
+    VLOG_MAP = dict(c0="attentive", cam="attentive", c1="phone", c2="phone", c3="phone", c4="phone", c6="eat_drink",
+                    c8="groom", c9="away", c7="away", none="no_driver")
+    ALA_MAP = {"Safe Driving": "attentive", "Using Phone": "phone", "Looking Away": "away", "Yawning": "yawn"}
+    # Driver Activity Dataset actions (camera o02 faces the driver). a04 checking mirrors and a10 nodding are left out.
+    SIM_MAP = dict(a01="attentive", a02="attentive", a03="attentive", a05="eat_drink", a06="groom", a07="away",
+                   a08="phone", a09="phone", a11="away")
 NC = len(CLASSES)
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 ARCH = {
@@ -54,6 +65,9 @@ PROBE = {   # frozen general-purpose backbones: nothing in them is trained, only
     "dinos": dict(timm="vit_small_patch14_dinov2.lvd142m", size=224),
     "dinob": dict(timm="vit_base_patch14_dinov2.lvd142m", size=224),
     "clip": dict(timm="vit_base_patch16_clip_224.openai", size=224),
+    "siglip": dict(timm="vit_base_patch16_siglip_224.webli", size=224),
+    "clipl": dict(timm="vit_large_patch14_clip_224.openai", size=224),
+    "dinol": dict(timm="vit_large_patch14_dinov2.lvd142m", size=224),
 }
 SHM = os.environ.get("DD_SHM", "/dev/shm/dd")   # RAM disk shared by the processes (main() falls back to /tmp)
 OUT = "/kaggle/working"
@@ -65,7 +79,7 @@ def variant(key):
     """'r18:epochs=8+lr=1e-3' -> (the model's settings with overrides, run-setting overrides)."""
     name, _, opts = key.partition(":")
     arch, cfg = dict(ARCH[name]), {}
-    if DATA == "vlogs":
+    if REAL:
         arch["size"] = 160                                # the vlog frames are stored at 160 px
     for k, v in (kv.split("=") for kv in opts.split("+") if kv):
         if k in arch:
@@ -79,7 +93,7 @@ def variant(key):
 
 def store_px(arch):
     """Side of the stored square. 240 lets libjpeg decode a 640x480 photo straight to half size."""
-    if DATA == "vlogs":
+    if REAL:
         return 160
     return 240 if arch["size"] <= 224 else 256
 
@@ -94,6 +108,8 @@ def decode_all(paths, store, out):
 
     def one(i):
         t0 = time.perf_counter()
+        if "#" in paths[i]:                               # a video frame: decode_videos() fills these
+            return 0.0, 0.0
         with open(paths[i], "rb") as fh:
             raw = fh.read()
         t1 = time.perf_counter()
@@ -106,10 +122,77 @@ def decode_all(paths, store, out):
     return float(spent[0]), float(spent[1])
 
 
+def decode_videos(paths, store, out):
+    """Rows written as 'video.mp4#frame': each video is read once, front to back, keeping the frames asked for."""
+    import cv2
+    from concurrent.futures import ThreadPoolExecutor
+    want = {}
+    for i, p in enumerate(paths):
+        if "#" in p:
+            v, f = p.rsplit("#", 1)
+            want.setdefault(v, {})[int(f)] = i
+
+    def one(v):
+        cap, need, n = cv2.VideoCapture(v), want[v], 0
+        last = max(need)
+        while n <= last and cap.grab():
+            if n in need:
+                ok, fr = cap.retrieve()
+                if ok:
+                    fr = cv2.resize(fr, (store, store), interpolation=cv2.INTER_AREA)
+                    out[need[n]] = cv2.cvtColor(fr, cv2.COLOR_BGR2RGB).transpose(2, 0, 1)
+            n += 1
+        cap.release()
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(one, list(want)))
+    return len(want)
+
+
+def heed_frames(cfg):
+    """One table over the three sources. Columns: path, img, subject (one person), classname, source, kind, conf."""
+    import pandas as pd
+    parts = []
+    hits = glob.glob("/kaggle/input/**/labels.csv", recursive=True)
+    assert hits, "Vlog frames not attached (heed-vlog-frames)."
+    v = pd.read_csv(hits[0])
+    v["classname"] = v["label"].map(VLOG_MAP)
+    v = v[v["classname"].notna()].rename(columns={"channel": "subject", "file": "img"})
+    v["path"], v["source"] = os.path.dirname(hits[0]) + "/" + v["img"], "vlog"
+    parts.append(v[["path", "img", "subject", "classname", "source", "kind", "conf"]])
+    ala = glob.glob("/kaggle/input/**/Using Phone", recursive=True)
+    assert ala, "Ala Mahlak driver monitoring dataset not attached."
+    rows = [(f"{os.path.dirname(ala[0])}/{d}/{f}", f"{d}/{f}", "ala_car1" if f[-9:-4].isdigit() and f[-10] == "_" else "ala_car2", c, "ala", "sparse", "high")
+            for d, c in ALA_MAP.items() for f in sorted(os.listdir(f"{os.path.dirname(ala[0])}/{d}"))]
+    parts.append(pd.DataFrame(rows, columns=parts[0].columns))
+    sim = glob.glob("/kaggle/input/**/DriverActivityDataset", recursive=True)
+    assert sim, "Driver Activity Dataset not attached."
+    rows = []
+    for vid in sorted(glob.glob(sim[0] + "/s*/s*_o02_a*_rgb.mp4")):
+        sub, _, act = os.path.basename(vid).split("_")[:3]
+        if act in SIM_MAP:                                # one frame a second, the first and last five seconds left out
+            rows += [(f"{vid}#{n}", f"{os.path.basename(vid)}#{n}", "sim_" + sub, SIM_MAP[act], "sim", "sparse", "high")
+                     for n in range(150, 1651, 30)]
+    parts.append(pd.DataFrame(rows, columns=parts[0].columns))
+    df = pd.concat(parts, ignore_index=True)
+    if cfg["smoke"]:
+        df = pd.concat([g.iloc[np.linspace(0, len(g) - 1, min(len(g), 400 if s == "ala" else 12)).astype(int)]
+                        for (s, _), g in df.groupby(["source", "subject"], sort=False)], ignore_index=True)
+    return df
+
+
 def prepare(cfg, store):
     import pandas as pd
     from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
-    if DATA == "vlogs":
+    if cfg.get("reuse") and os.path.exists(SHM + "/df.csv"):    # a later run in the same session decodes nothing again
+        df = pd.read_csv(SHM + "/df.csv", dtype={"subject": str, "img": str})
+        saved = json.load(open(SHM + "/prepared.json"))
+        json.dump(cfg, open(SHM + "/cfg.json", "w"))
+        open(f"{SHM}/ready{store}", "w").close()
+        print(f"reused {len(df)} prepared images", flush=True)
+        return df, saved["held"], dict(saved["stats"], reused=True)
+    if DATA == "heed":
+        df = heed_frames(cfg)
+    elif DATA == "vlogs":
         # labels.csv: file, video, channel, subject_is_driver, t, label, conf, moving, kind. One driver = one channel.
         # kind "sparse" = a frame labelled by hand, "dense" = a frame between two hand labels that agree.
         hits = glob.glob("/kaggle/input/**/labels.csv", recursive=True)
@@ -136,6 +219,9 @@ def prepare(cfg, store):
     t = time.time()
     x = np.lib.format.open_memmap(f"{SHM}/x{store}.npy", mode="w+", dtype=np.uint8, shape=(len(df), 3, store, store))
     read_s, decode_s = decode_all(df["path"].tolist(), store, x)
+    if DATA == "heed":
+        decode_videos(df["path"].tolist(), store, x)
+        print("sources:", df.groupby("source")["subject"].nunique().to_dict(), df.groupby(["source", "classname"]).size().to_dict(), flush=True)
     x.flush()
     del x
     wall = time.time() - t
@@ -155,8 +241,11 @@ def prepare(cfg, store):
     open(f"{SHM}/ready{store}", "w").close()                 # the waiting training processes start now
     print(f"prepared {len(df)} images of {df['subject'].nunique()} drivers at {store} px in {wall:.1f}s "
           f"({len(df) / wall:.0f} img/s; thread-seconds: read {read_s:.0f}, decode {decode_s:.0f})", flush=True)
-    return df, held, dict(seconds=round(wall, 1), store_px=store, images_per_second=round(len(df) / wall),
-                          read_thread_seconds=round(read_s, 1), decode_thread_seconds=round(decode_s, 1))
+    stats = dict(seconds=round(wall, 1), store_px=store, images_per_second=round(len(df) / wall),
+                 read_thread_seconds=round(read_s, 1), decode_thread_seconds=round(decode_s, 1))
+    df.to_csv(SHM + "/df.csv", index=False)
+    json.dump(dict(held=held, stats=stats), open(SHM + "/prepared.json", "w"))
+    return df, held, stats
 
 
 # ---------------------------------------------------------------- train: everything on the GPU
@@ -403,16 +492,25 @@ class ProbeDeploy(nn.Module):
 
 @torch.no_grad()
 def extract(feats, store, size, dev):
-    """One forward pass over every frame. Frozen weights, so this is done once for all folds (no leak:
-    nothing is fitted here)."""
+    """One forward pass over every frame, half of them on each GPU. Frozen weights, so this is done once for all
+    folds (no leak: nothing is fitted here)."""
+    from concurrent.futures import ThreadPoolExecutor
     disk = np.load(f"{SHM}/x{store}.npy", mmap_mode="r")
-    out = []
-    for s in range(0, len(disk), 256):
-        x = torch.from_numpy(np.array(disk[s:s + 256])).to(dev).float()
-        x = F.interpolate(x, size=(size, size), mode="bilinear", antialias=True)
-        with torch.autocast("cuda", dtype=torch.float16):
-            out.append(feats(x).float())
-    return torch.cat(out)
+    devs = [torch.device(f"cuda:{i}") for i in range(torch.cuda.device_count())]
+    nets = [feats] + [copy.deepcopy(feats).to(d) for d in devs[1:]]
+    cuts = np.linspace(0, len(disk), len(devs) + 1).astype(int)
+
+    def part(k):
+        out = []
+        with torch.no_grad():                              # grad mode is per thread
+            for s in range(cuts[k], cuts[k + 1], 256):
+                x = torch.from_numpy(np.array(disk[s:min(s + 256, cuts[k + 1])])).to(devs[k]).float()
+                x = F.interpolate(x, size=(size, size), mode="bilinear", antialias=True)
+                with torch.autocast("cuda", dtype=torch.float16):
+                    out.append(nets[k](x).float().to(dev))
+        return torch.cat(out)
+    with ThreadPoolExecutor(len(devs)) as pool:
+        return torch.cat(list(pool.map(part, range(len(devs)))))
 
 
 def fit_probe(f, y, l2=1e-3):
@@ -439,7 +537,7 @@ def probe(key, df, held, cfg, t0, runs):
     started = time.time()
     feats = Features(spec["timm"], spec["size"]).to(dev).eval()
     t = time.time()
-    f = extract(feats, 240, spec["size"], dev)
+    f = extract(feats, 160 if REAL else 240, spec["size"], dev)
     torch.cuda.synchronize()
     extract_s = time.time() - t
     splits, oof, folds = np.load(SHM + "/splits.npz"), np.zeros((len(df), NC), np.float32), []
@@ -454,8 +552,12 @@ def probe(key, df, held, cfg, t0, runs):
     fit_s = time.time() - t
     cv_seconds = runs["prepare"]["seconds"] + (time.time() - started)
     yn = df["y"].values
-    R = dict(backbone=spec, kind="frozen backbone + linear probe", folds=folds, temperature=round(temperature(oof, yn), 4),
-             held_out_drivers_pooled=report(oof, yn), feature_dim=int(f.shape[1]),
+    sc = np.zeros(len(df), bool)
+    for k in range(cfg["folds"]):
+        sc[splits[f"cv{k}_va"]] = True                     # every frame, or only the hand-labelled ones (real video)
+    R = dict(backbone=spec, kind="frozen backbone + linear probe", folds=folds,
+             temperature=round(temperature(oof[sc], yn[sc]), 4),
+             held_out_drivers_pooled=report(oof[sc], yn[sc]), feature_dim=int(f.shape[1]),
              time=dict(decode_seconds=runs["prepare"]["seconds"], extract_seconds=round(extract_s, 1),
                        extract_images_per_second=round(len(df) / extract_s), five_probes_seconds=round(fit_s, 1),
                        cross_validation_wall_seconds=round(cv_seconds, 1), baseline_2024=BASELINE_2024,
@@ -463,8 +565,14 @@ def probe(key, df, held, cfg, t0, runs):
                        note="decode + backbone load + one feature pass + five probes; the decode is shared when "
                             "several backbones run in one script"))
     pred = oof.argmax(1)
-    R["per_driver_accuracy"] = {s: round(float((pred[g.index] == g["y"].values).mean()), 4) for s, g in df.groupby("subject")}
+    R["per_driver_accuracy"] = {s: round(float((pred[g.index] == g["y"].values).mean()), 4) for s, g in df[sc].groupby("subject")}
+    real_video_extras(R, df, oof, yn, sc)
+    for src, v in R.get("by_source", {}).items():
+        print(f"{key} SOURCE {src}:", v, flush=True)
+    if "attentive_vs_distracted" in R:
+        print(f"{key} ATTENTIVE/DISTRACTED:", R["attentive_vs_distracted"], flush=True)
     o = df[["subject", "classname", "img"]].copy()
+    o["scored"] = sc
     for i, c in enumerate(CLASSES):
         o["logit_" + c] = oof[:, i]
     o.to_csv(f"{OUT}/oof_{key}.csv", index=False)
@@ -477,7 +585,7 @@ def probe(key, df, held, cfg, t0, runs):
         clean.load_state_dict(feats.state_dict())
         R["final"] = dict(trained_on="all drivers, same recipe, no check possible",
                           onnx=export_module(ProbeDeploy(clean, w.cpu(), b.cpu()).eval(), spec["size"], f"driver_{key}",
-                                             df.sample(min(64, len(df)), random_state=0)))
+                                             check_rows(df)))
         timm.layers.set_fused_attn(True)
         json.dump(dict(model=spec["timm"] + " (frozen) + linear probe", file=f"driver_{key}.onnx", input_name="frames",
                        output_name="logits", input="float32 NCHW RGB 0..255, frame squashed to size x size (bilinear)",
@@ -586,7 +694,7 @@ def language_head(df, held, cfg, runs):
     timm.layers.set_fused_attn(False)
     clean = ClipEmbed(pretrained=False)
     clean.load_state_dict(emb.state_dict())
-    onnx = export_module(clean.eval(), 224, "clip_embed", df.sample(min(64, len(df)), random_state=0))
+    onnx = export_module(clean.eval(), 224, "clip_embed", check_rows(df))
     onnx.pop("accuracy_on_64_training_frames_via_app_preprocessing")
     json.dump(dict(embed="clip_embed.onnx", note="logits = embedding @ W.T + b; alpha 0 = class descriptions only "
                    "(no competition photo touched that head), alpha 1 = trained on the photos", classes=CLASSES, labels=LABELS,
@@ -642,6 +750,37 @@ def export_module(dep, size, name, check):
                 accuracy_on_64_training_frames_via_app_preprocessing=float((got.argmax(1) == check["y"].values).mean()))
 
 
+def check_rows(df):
+    """64 stored images for the export check (video frames are not files, so they are left out)."""
+    d = df[~df["path"].str.contains("#")]
+    return d.sample(min(64, len(d)), random_state=0)
+
+
+def real_video_extras(R, df, oof, y, sc):
+    """Scores that only make sense for the real-video data: per source, and attentive against distracted."""
+    pred = oof.argmax(1)
+    if DATA == "heed":
+        R["by_source"] = {}
+        for src in sorted(df["source"].unique()):
+            m = sc & (df["source"] == src).values
+            rp = report(oof[m], y[m])
+            R["by_source"][src] = dict(n=rp["n"], drivers=int(df[m]["subject"].nunique()), accuracy=rp["accuracy"],
+                                       per_class=[(c["cls"], c["recall"], c["precision"], c["support"]) for c in rp["per_class"]])
+    if REAL:
+        dis = ~np.isin(np.array(CLASSES), ["safe", "talking", "attentive", "no_driver"])
+        clear = (df["conf"] == "high").values
+
+        def two_way(m):
+            t, p = dis[y[m]], dis[pred[m]]
+            return dict(n=int(m.sum()), accuracy=round(float((t == p).mean()), 4),
+                        distracted_recall=round(float((t & p).sum() / max(1, t.sum())), 4),
+                        distracted_precision=round(float((t & p).sum() / max(1, p.sum())), 4),
+                        always_attentive=round(float((~t).mean()), 4))
+        R["attentive_vs_distracted"] = dict(all_hand_labelled=two_way(sc), clear_labels_only=two_way(sc & clear))
+        R["clear_labels_only"] = report(oof[sc & clear], y[sc & clear])
+        R["majority_class_share"] = round(float(np.bincount(y[sc]).max() / sc.sum()), 4)
+
+
 def finish(key, df, held, cfg, clock_start):
     arch, y, name = variant(key)[0], df["y"].values, key.partition(":")[0]
     load = lambda job: torch.load(f"{SHM}/out/{key}_{job}.pt", weights_only=True)   # noqa: E731 - tensors, plain data
@@ -663,19 +802,7 @@ def finish(key, df, held, cfg, clock_start):
     pred = oof.argmax(1)
     R["per_driver_accuracy"] = {s: round(float((pred[g.index] == g["y"].values).mean()), 4)
                                 for s, g in df[sc].groupby("subject")}
-    if DATA == "vlogs":
-        dis = np.isin(np.array(CLASSES), ["eat_drink", "groom", "phone"])
-        clear = (df["conf"] == "high").values
-
-        def two_way(m):
-            t, p = dis[y[m]], dis[pred[m]]
-            return dict(n=int(m.sum()), accuracy=round(float((t == p).mean()), 4),
-                        distracted_recall=round(float((t & p).sum() / max(1, t.sum())), 4),
-                        distracted_precision=round(float((t & p).sum() / max(1, p.sum())), 4),
-                        always_attentive=round(float((~t).mean()), 4))
-        R["attentive_vs_distracted"] = dict(all_hand_labelled=two_way(sc), clear_labels_only=two_way(sc & clear))
-        R["clear_labels_only"] = report(oof[sc & clear], y[sc & clear])
-        R["majority_class_share"] = round(float(np.bincount(y[sc]).max() / sc.sum()), 4)
+    real_video_extras(R, df, oof, y, sc)
     cv_seconds = cv_end - clock_start
     R["time"] = dict(cross_validation_wall_seconds=round(cv_seconds, 1),
                      note="wall clock from the start of the script to the last fold's score: reading and decoding "
@@ -695,7 +822,7 @@ def finish(key, df, held, cfg, clock_start):
         res = load("final")
         torch.save(res["state"], f"{OUT}/{name}_final.pth")
         R["final"] = dict(trained_on="all drivers, same recipe, no check possible", epochs=res["log"],
-                          onnx=export(res["state"], arch, f"driver_{name}", df.sample(min(64, len(df)), random_state=0)))
+                          onnx=export(res["state"], arch, f"driver_{name}", check_rows(df)))
         json.dump(dict(model=arch["timm"], file=f"driver_{name}.onnx", input_name="frames", output_name="logits",
                        input="float32 NCHW RGB 0..255, frame squashed to size x size (bilinear)", size=arch["size"],
                        classes=CLASSES, labels=LABELS, temperature=R["temperature"],
@@ -711,6 +838,7 @@ def main():
     ap.add_argument("--probe", default="", help="keys from PROBE: frozen backbone + linear probe, all folds")
     ap.add_argument("--language", action="store_true", help="CLIP with a head written by class descriptions, blended")
     ap.add_argument("--data", default="statefarm", help="write it as --data=vlogs for the vlog frames")
+    ap.add_argument("--reuse", action="store_true", help="use the frames an earlier run prepared in this session")
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--folds", type=int, default=5)
@@ -737,22 +865,29 @@ def main():
             SHM = "/tmp/dd"
         os.environ["DD_SHM"] = SHM                       # the training processes inherit it
     os.environ["DD_DATA"] = DATA                         # the training processes inherit it
-    shutil.rmtree(SHM, ignore_errors=True)
-    os.makedirs(SHM + "/out")
+    if a.reuse:
+        SHM = next((c for c in ("/dev/shm/dd", "/tmp/dd") if os.path.exists(c + "/df.csv")), SHM)
+        os.environ["DD_SHM"] = SHM
+    if a.reuse and os.path.exists(SHM + "/df.csv"):
+        for f in glob.glob(SHM + "/ready*") + glob.glob(SHM + "/out/*"):
+            os.remove(f)
+    else:
+        shutil.rmtree(SHM, ignore_errors=True)
+        os.makedirs(SHM + "/out")
     cfg = dict(smoke=a.smoke, seed=a.seed, folds=2 if a.smoke else a.folds, epochs=2 if a.smoke else a.epochs,
                bs=32 if a.smoke else a.bs, start_res=a.start_res, mix_prob=a.mix_prob, watch=a.watch,
-               contrast=not a.no_contrast, final=not a.no_final)
+               contrast=not a.no_contrast, final=not a.no_final, reuse=a.reuse)
     gpus = torch.cuda.device_count()
     if a.language:
         runs = dict(cfg=cfg, started=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), torch=torch.__version__, models={})
-        df, held, runs["prepare"] = prepare(cfg, 240)
+        df, held, runs["prepare"] = prepare(cfg, 160 if REAL else 240)
         runs["models"]["language"] = language_head(df, held, cfg, runs)
         json.dump(runs, open(f"{OUT}/runs_language.json", "w"), indent=1)
         return print("DONE in", round((time.time() - t0) / 60, 2), "min")
     if a.probe:
         runs = dict(cfg=cfg, started=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), torch=torch.__version__,
                     gpus=[torch.cuda.get_device_name(i) for i in range(gpus)], models={})
-        df, held, runs["prepare"] = prepare(cfg, 240)
+        df, held, runs["prepare"] = prepare(cfg, 160 if REAL else 240)
         for k in a.probe.split(","):
             runs["models"][k] = probe(k, df, held, cfg, t0, runs)
             json.dump(runs, open(f"{OUT}/runs_probe.json", "w"), indent=1)
@@ -800,6 +935,8 @@ def main():
     print(f"{key} HELD-OUT DRIVERS: accuracy {hd['accuracy']}  macro-F1 {hd['macro_f1']}  log loss {hd['log_loss']}")
     print(f"{key} TIME: cross-validation {R['time']['cross_validation_wall_seconds']}s "
           f"= {R['time']['times_faster_than_2024']}x faster than the 2024 run; everything {R['total_wall_seconds']}s")
+    for src, v in R.get("by_source", {}).items():
+        print(f"{key} SOURCE {src}:", v, flush=True)
     if "attentive_vs_distracted" in R:
         print(f"{key} ATTENTIVE/DISTRACTED:", R["attentive_vs_distracted"], "majority share", R["majority_class_share"])
         print(f"{key} PER CLASS:", [(c["cls"], c["recall"], c["precision"], c["support"]) for c in hd["per_class"]])
