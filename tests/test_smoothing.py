@@ -182,3 +182,17 @@ def test_alert_mode_confidence_is_the_share_that_set_the_state():
     np.testing.assert_allclose(rs[-1].probs, [0.01, 0.50, 0.40, 0, 0, 0, 0.09])         # class list unchanged
     rs, _ = feed(sm, t, 1.0, np.array([0.01, 0.01, 0, 0, 0, 0, 0.98]))
     assert rs[-1].shown == 6 and rs[-1].shown_conf == pytest.approx(0.98)                # idle: its probability
+
+
+def test_event_carries_the_shown_class_probability_for_the_page():
+    """The page prints one number per class everywhere: the class's own probability, not the share."""
+    sm = Smoother(SHARP, TONES7, 0.95)
+    rs, t = feed(sm, 0, 1.0, np.array([0.80, 0.02, 0.01, 0, 0, 0, 0.17]))
+    assert next(r for r in rs if r.event).event["p"] == pytest.approx(0.80)
+    rs, t = feed(sm, t, 1.0, np.array([0.01, 0.50, 0.40, 0, 0, 0, 0.09]))
+    ev = next(r for r in rs if r.event).event
+    assert ev["class"] == 1 and ev["p"] == pytest.approx(rs[-1].probs[1]) and ev["conf"] == pytest.approx(0.90 / 0.91)
+    sm = Smoother(SHARP)                                 # plain mode: watching reports the top probability
+    rs, _ = feed(sm, 0, 1.0, np.array([0.3, 0.3, 0.2, 0.1, 0.1, 0, 0]))
+    assert all(r.event is None or r.event["p"] == pytest.approx(r.probs.max()) for r in rs if r.shown == -1)
+

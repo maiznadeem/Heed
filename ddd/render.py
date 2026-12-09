@@ -178,7 +178,7 @@ def ffmpeg_writer(out: Path, fps: int) -> subprocess.Popen:
 
 
 def render(session_dir: Path, out: Path, fps: int = 60, start: float = 0.0, end: float | None = None, scale: int = 1,
-           progress=True, label: str = "") -> dict:
+           progress=True, label: str = "", window: float = 0) -> dict:
     session, frames = load_session(session_dir)
     if not frames:
         raise SystemExit("the session has no frames")
@@ -204,7 +204,8 @@ def render(session_dir: Path, out: Path, fps: int = 60, start: float = 0.0, end:
         chrome = Chrome(scale)
         chrome.call("Emulation.setDeviceMetricsOverride", width=1920, height=1080, deviceScaleFactor=scale, mobile=False)
         chrome.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "no-preference"}])
-        chrome.call("Page.navigate", url=(config.WEB / "index.html").as_uri() + "?render" + (f"&label={quote(label)}" if label else ""))
+        chrome.call("Page.navigate", url=(config.WEB / "index.html").as_uri() + "?render" + (f"&label={quote(label)}" if label else "")
+                    + (f"&window={window:g}" if window else ""))
         for _ in range(200):
             if chrome.eval("document.readyState === 'complete' && !!window.__render && document.fonts.status === 'loaded'"):
                 break
@@ -257,8 +258,9 @@ def main(argv=None):
     ap.add_argument("--end", type=float, default=None, help="session time to end at, seconds (default: the end)")
     ap.add_argument("--scale", type=int, choices=[1, 2], default=1, help="1 = 1920x1080, 2 = 3840x2160")
     ap.add_argument("--label", default="", help="word shown in the header in place of the source file name")
+    ap.add_argument("--window", type=float, default=0, help="seconds the strip holds (default: the session's setting)")
     a = ap.parse_args(argv)
-    print(json.dumps(render(a.session, a.out, a.fps, a.start, a.end, a.scale, label=a.label)))
+    print(json.dumps(render(a.session, a.out, a.fps, a.start, a.end, a.scale, label=a.label, window=a.window)))
 
 
 if __name__ == "__main__":

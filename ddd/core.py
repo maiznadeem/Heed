@@ -20,7 +20,7 @@ class Processor:
     def step(self, frame, t: float, src_frame: int) -> dict:
         raw, ms = self.model.infer(frame)
         s = self.smoother.update(t, raw)
-        ev = s.event and {"t": r5(s.event["t"]), "class": s.event["class"], "conf": r5(s.event["conf"])}
+        ev = s.event and {"t": r5(s.event["t"]), "class": s.event["class"], "conf": r5(s.event["conf"]), "p": r5(s.event["p"])}
         state = {
             "i": self.i, "t": r5(t), "src_frame": src_frame,
             "probs_raw": [r5(p) for p in raw], "probs": [r5(p) for p in s.probs],

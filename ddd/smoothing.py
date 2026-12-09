@@ -116,7 +116,9 @@ class Smoother:
         event = None
         if cand != self.shown and (key == self._key(self.shown) or t - self.candidate_since >= self.cfg.min_hold - 1e-9):
             self.shown, self.since_t = cand, t
-            event = {"t": t, "class": cand, "conf": self._conf(top, p_dis)}
+            # "conf" is what set the state; "p" is the shown class's own probability, the number the page prints
+            event = {"t": t, "class": cand, "conf": self._conf(top, p_dis),
+                     "p": float(self.probs[top] if cand == NOT_SURE else self.probs[cand])}
         return SmoothResult(self.probs.copy(), top, self.shown, self._conf(top, p_dis), self.since_t, event, p_dis)
 
     def _key(self, k: int):

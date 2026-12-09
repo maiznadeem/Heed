@@ -44,7 +44,8 @@ const AGE_OPACITY = [1, .8, .62, .46, .32, .2];
 
 const $ = id => document.getElementById(id);
 const fmt = s => { s = Math.max(0, Math.floor(s)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
-const f2 = p => p.toFixed(2);
+// Every confidence on the page goes through here: two decimals, and never 1.00 (that would read as certainty).
+const f2 = p => Math.min(p, .99).toFixed(2);
 
 let labels = [], shorts = [], colors = [], windowSec = 60, logMax = 6, UNSURE_LABEL = 'Not sure';
 const color = i => i === NOT_SURE ? UNSURE_COLOR : colors[i];
@@ -132,7 +133,7 @@ function logRow(ev, animate) {
   r.children[0].textContent = fmt(ev.t);
   r.children[1].style.setProperty('--c', color(ev.class));
   r.children[2].textContent = label(ev.class);
-  r.children[3].textContent = f2(ev.conf);
+  r.children[3].textContent = f2(ev.p ?? ev.conf);   // records made before "p" existed only have conf
   return r;
 }
 function ageLog() {   // brightness strictly follows age; only the newest row may still be entering
@@ -177,7 +178,8 @@ function drawRibbon(now) {
   });
   while (history.length > 2 && history[1].t0 < from - 5) { const s = history.shift(); const el = segEls.get(s); if (el) { el.remove(); segEls.delete(s); } }
   const seen = new Set();
-  for (let t = Math.ceil(from / 10) * 10; t <= now; t += 10) {
+  const step = windowSec <= 30 ? 5 : 10;   // a short strip gets a mark every 5 s
+  for (let t = Math.ceil(from / step) * step; t <= now; t += step) {
     if (t < 0) continue;
     seen.add(t);
     let e = tickEls.get(t);
@@ -215,8 +217,11 @@ function applyState(s) {
     stackEls().forEach((el, k) => el.classList.toggle('on', k === i));
   }
   $('since').textContent = fmt(s.since_t);
-  $('num').textContent = f2(s.shown_conf);
-  $('fill').style.width = (s.shown_conf * 100) + '%';
+  // The big number is the shown class's own probability, the same value as its row in the list. (shown_conf, the
+  // share that set the state in alert mode, stays in the record.) While watching it is the top class's probability.
+  const big = s.probs[i === NOT_SURE ? s.top : i];
+  $('num').textContent = f2(big);
+  $('fill').style.width = (big * 100) + '%';
   stackEls().forEach((el, k) => {
     el.querySelector('i').style.width = Math.max(.5, s.probs[k] * 100) + '%';
     el.querySelector('.p').textContent = f2(s.probs[k]);
@@ -246,7 +251,10 @@ let ws = null, pending = null, busy = false, retry = 500;
 const pendingEvents = [];
 
 function onHello(h) {
-  labels = h.labels; shorts = h.short; colors = tonesToColors(h.tones); windowSec = h.config.timeline_seconds; logMax = h.config.log_events;
+  labels = h.labels; shorts = h.short; colors = tonesToColors(h.tones); logMax = h.config.log_events;
+  // ?window=20 shortens the strip, so a short film clip starts on a full strip; the label always says what it holds
+  windowSec = Number(new URLSearchParams(location.search).get('window')) || h.config.timeline_seconds;
+  $('stripLabel').textContent = `Last ${windowSec} seconds`;
   const key = h.source.name + '|' + h.model.model;
   if (key !== sourceKey) { needFade = !(RENDER && sourceKey === null); sourceKey = key; }   // a film starts on the picture
   // ?label=Live (or any word) shows that word in place of the source file name, for film recordings
