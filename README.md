@@ -121,9 +121,10 @@ matches Kaggle (75.6%).
 - When it only speaks when sure: CLIP-B + CLIP-L, alert when p(distracted) >= 0.95, over all held-out groups:
   10,700 alerts, precision 0.9956, recall 0.398. With the +-5 frame vote, at 0.9: precision 0.9933, recall 0.512.
 - The two-backbone model also ran on Kaggle (notebook version 21): 83.6% over all held-out groups, matching the
-  bench. Exported as one model it runs at 19 frames a second on the graphics card. Through the app on car 1 it was
-  not better than the single head, so I did not ship it (that app test used the mirrored clips of section 5 and
-  has not been re-run).
+  bench. Exported as one model it runs at 19 frames a second on the graphics card. Through the app on the
+  true-orientation car 1 clips at threshold 0.8 it raised 1,457 alerts, all correct, and caught 47% of the distracted
+  frames, against 1,910 alerts and 62% for the single head: slightly better on the phone (99% against 97%), worse on
+  looking away (30% against 51%) and yawning (2% against 25%). So I did not ship it.
 - The app runs the single CLIP-B head with l2 1e-2. The vote is on the bench only.
 
 ### 4. In the app, on clips it never saw
@@ -163,8 +164,9 @@ I withdrew every app-level number from those clips and measured again on true-or
 shows the new figures. At threshold 0.8 the overall result held: every alert was right, and the share of distracted
 frames caught did not change. Looking away is now caught less often than the mirrored clips suggested; phone,
 yawning and attentive moved by a few points. The other app tests (a 0.9 threshold run, a table of how
-much it calls at each threshold, the second car, the two-backbone model) have not been re-run yet, so they are gone
-from this page. The cross-validation figures in sections 2 and 3 stand: the mirrors never cross between training and
+much it calls at each threshold) have not been re-run, so they are gone
+from this page; the second-car test is re-run under Limits and the two-backbone test in section 3.
+The cross-validation figures in sections 2 and 3 stand: the mirrors never cross between training and
 test. The demo media at the top come from the new true-orientation clips.
 
 ### 6. Speed
@@ -318,9 +320,11 @@ larger multi-car sets are released for research use under agreements I have not 
 - **Eating and grooming on unseen drivers do not work yet.** On vlog drivers left out of training (notebook version
   15): eating or drinking recall 0.04 / precision 0.31 (338 frames), grooming 0.07 / 0.31 (297 frames), phone in the
   vlogs 0.09 / 0.09 (90 frames).
-- **Probably weak on the second car and on vlog drivers in the app.** In an earlier app test with car 2 and vlog
-  clips unseen, the alerts were right but caught very little. Its car 2 clips were mirrored (section 5), so that
-  test has to be re-run before I can give numbers.
+- **Weak on the second car and on vlog drivers in the app.** Re-run on true-orientation car 2 pictures plus seven
+  vlog drivers, none of them in training (14,081 frames, threshold 0.8): 252 alerts, all on distracted frames, and
+  none on 4,525 attentive frames, but only 3% of the 9,556 distracted frames raised an alert. Phone on car 2 was
+  shown 63% of the time and never wrongly. Looking away on car 2, and eating and grooming on the vlog drivers, were
+  almost all shown as attentive.
 - **The small car's score is unstable.** Car 2 held out moved from 48.8% (version 13) to 73.7% (version 15) with the
   same model family and different fold partners and labels.
 - **The real-car skill comes from the other car.** When both cars were held out together, accuracy on them was 25.4%.
