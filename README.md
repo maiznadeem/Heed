@@ -245,7 +245,7 @@ The labels file is `{"clips": [{"file": "<video file name>", "segments": [{"star
 recall and precision for the raw top-1 and for the shown state, "Not sure" counted separately, alert precision and
 recall in alert mode, and confusion matrices. A class with no footage says "no footage", never 0.
 
-Without `--out`, sessions go to a folder set in `ddd/config.py` (`DEFAULT_OUT`), which is a path on my machine.
+Without `--out`, sessions go to `./sessions` (or the folder named by `DDD_OUT`).
 
 ## Train it
 
