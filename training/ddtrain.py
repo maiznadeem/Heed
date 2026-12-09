@@ -335,6 +335,8 @@ def prepare(cfg, store):
     df["y"] = df["classname"].map({c: i for i, c in enumerate(CLASSES)})
     held = make_splits(df, cfg)                            # before the decode: a bad --final-without stops here
     t = time.time()
+    need, free = len(df) * 3 * store * store, shutil.disk_usage(SHM).free   # a full RAM disk kills the run with SIGBUS, silently
+    assert need < free * 0.97, f"frames need {need / 2**30:.1f} GiB, {SHM} has {free / 2**30:.1f} GiB free: set DD_SHM=/tmp/dd"
     x = np.lib.format.open_memmap(f"{SHM}/x{store}.npy", mode="w+", dtype=np.uint8, shape=(len(df), 3, store, store))
     read_s, decode_s = decode_all(df["path"].tolist(), store, x)
     if DATA == "heed":
