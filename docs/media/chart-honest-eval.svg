@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 350" width="800" height="350" role="img" aria-labelledby="t d">
+  <title id="t">Same code, same photos, two ways to score it</title>
+  <desc id="d">EfficientNet-B0: 99.7% when drivers are shared between training and check, 90.6% on drivers never seen. ResNet-18: 99.4% and 88.9%.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #7d8590; }
+    .h { font-size: 19px; font-weight: 600; }
+    .s { font-size: 13px; }
+    .l { font-size: 14px; font-weight: 600; }
+    .v { font-size: 14px; font-weight: 700; fill: #ffffff; }
+    .ax { stroke: #7d8590; stroke-opacity: .35; stroke-width: 1; }
+  </style>
+  <text class="h" x="20" y="30">Same code, same photos, two ways to score it</text>
+  <text class="s" x="20" y="52">Competition photos, 22,424 photos, 26 drivers. Accuracy in percent; the axis starts at 0.</text>
+
+  <!-- axis: x = 190 + 5.6 * pct -->
+  <line class="ax" x1="190" y1="72" x2="190" y2="262"/>
+  <line class="ax" x1="470" y1="72" x2="470" y2="262" stroke-dasharray="3 4"/>
+  <line class="ax" x1="750" y1="72" x2="750" y2="262" stroke-dasharray="3 4"/>
+  <text class="s" x="190" y="280" text-anchor="middle">0</text>
+  <text class="s" x="470" y="280" text-anchor="middle">50</text>
+  <text class="s" x="750" y="280" text-anchor="middle">100</text>
+
+  <text class="l" x="20" y="112">EfficientNet-B0</text>
+  <text class="s" x="20" y="130">fine-tuned, 6 epochs</text>
+  <rect x="190" y="84" width="558.3" height="28" rx="4" fill="#d9773b"/>
+  <text class="v" x="738" y="103" text-anchor="end">99.7%</text>
+  <rect x="190" y="118" width="507.4" height="28" rx="4" fill="#3d8bd4"/>
+  <text class="v" x="687" y="137" text-anchor="end">90.6%</text>
+
+  <text class="l" x="20" y="200">ResNet-18</text>
+  <text class="s" x="20" y="218">fine-tuned, 5 epochs</text>
+  <rect x="190" y="172" width="556.6" height="28" rx="4" fill="#d9773b"/>
+  <text class="v" x="736" y="191" text-anchor="end">99.4%</text>
+  <rect x="190" y="206" width="497.8" height="28" rx="4" fill="#3d8bd4"/>
+  <text class="v" x="678" y="225" text-anchor="end">88.9%</text>
+
+  <rect x="20" y="298" width="14" height="14" rx="3" fill="#d9773b"/>
+  <text class="s" x="42" y="310">Drivers shared between training and check (the 2024 way, one fold)</text>
+  <rect x="20" y="322" width="14" height="14" rx="3" fill="#3d8bd4"/>
+  <text class="s" x="42" y="334">Drivers never seen in training (5 folds split by driver)</text>
+</svg>

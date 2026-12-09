@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 280" width="960" height="280" role="img" aria-labelledby="t d">
+  <title id="t">How a frame moves through Heed</title>
+  <desc id="d">Video frame, then a frozen CLIP ViT-B/16 backbone, then a small trained linear head, then smoothing and the alert rule, then the browser UI and a per-frame record.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#7d8590"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #7d8590; }
+    .t { font-size: 15px; font-weight: 700; }
+    .s { font-size: 12px; }
+    .k { font-size: 11px; font-weight: 700; letter-spacing: .08em; }
+    .ln { stroke: #7d8590; stroke-width: 1.6; fill: none; }
+  </style>
+
+  <!-- 1 video -->
+  <rect x="10" y="70" width="160" height="130" rx="12" fill="#8a95a5" fill-opacity=".12" stroke="#8a95a5" stroke-width="1.5"/>
+  <text class="k" x="90" y="94" text-anchor="middle">INPUT</text>
+  <text class="t" x="90" y="120" text-anchor="middle">Video frame</text>
+  <text class="s" x="90" y="142" text-anchor="middle">camera or file</text>
+  <text class="s" x="90" y="160" text-anchor="middle">crop to 4:3, squash</text>
+  <text class="s" x="90" y="178" text-anchor="middle">to 224 x 224</text>
+
+  <!-- 2 frozen backbone -->
+  <rect x="210" y="70" width="170" height="130" rx="12" fill="#3d8bd4" fill-opacity=".12" stroke="#3d8bd4" stroke-width="1.5"/>
+  <text class="k" x="295" y="94" text-anchor="middle" style="fill:#3d8bd4">FROZEN</text>
+  <text class="t" x="295" y="120" text-anchor="middle">CLIP ViT-B/16</text>
+  <text class="s" x="295" y="142" text-anchor="middle">general image features,</text>
+  <text class="s" x="295" y="160" text-anchor="middle">not trained here</text>
+  <text class="s" x="295" y="178" text-anchor="middle">ONNX: DirectML or CPU</text>
+
+  <!-- 3 head -->
+  <rect x="420" y="70" width="160" height="130" rx="12" fill="#d9773b" fill-opacity=".12" stroke="#d9773b" stroke-width="1.5"/>
+  <text class="k" x="500" y="94" text-anchor="middle" style="fill:#d9773b">TRAINED</text>
+  <text class="t" x="500" y="120" text-anchor="middle">Linear head</text>
+  <text class="s" x="500" y="142" text-anchor="middle">one layer, 7 classes</text>
+  <text class="s" x="500" y="160" text-anchor="middle">the only part that</text>
+  <text class="s" x="500" y="178" text-anchor="middle">learns from data</text>
+
+  <!-- 4 smoothing + alert rule -->
+  <rect x="620" y="70" width="160" height="130" rx="12" fill="#2f9e6e" fill-opacity=".12" stroke="#2f9e6e" stroke-width="1.5"/>
+  <text class="k" x="700" y="94" text-anchor="middle" style="fill:#2f9e6e">OVER TIME</text>
+  <text class="t" x="700" y="120" text-anchor="middle">Smooth + alert</text>
+  <text class="s" x="700" y="142" text-anchor="middle">average over time,</text>
+  <text class="s" x="700" y="160" text-anchor="middle">hold before changing,</text>
+  <text class="s" x="700" y="178" text-anchor="middle">alert above threshold</text>
+
+  <!-- 5 outputs -->
+  <rect x="820" y="40" width="130" height="86" rx="12" fill="#8a95a5" fill-opacity=".12" stroke="#8a95a5" stroke-width="1.5"/>
+  <text class="t" x="885" y="72" text-anchor="middle">Browser UI</text>
+  <text class="s" x="885" y="94" text-anchor="middle">live over</text>
+  <text class="s" x="885" y="111" text-anchor="middle">a WebSocket</text>
+  <rect x="820" y="144" width="130" height="96" rx="12" fill="#8a95a5" fill-opacity=".12" stroke="#8a95a5" stroke-width="1.5"/>
+  <text class="t" x="885" y="176" text-anchor="middle">Session record</text>
+  <text class="s" x="885" y="198" text-anchor="middle">frames.jsonl,</text>
+  <text class="s" x="885" y="215" text-anchor="middle">events.json,</text>
+  <text class="s" x="885" y="232" text-anchor="middle">session.json</text>
+
+  <line class="ln" x1="172" y1="135" x2="206" y2="135" marker-end="url(#a)"/>
+  <line class="ln" x1="382" y1="135" x2="416" y2="135" marker-end="url(#a)"/>
+  <line class="ln" x1="582" y1="135" x2="616" y2="135" marker-end="url(#a)"/>
+  <path class="ln" d="M782 135 H800 V83 H816" marker-end="url(#a)"/>
+  <path class="ln" d="M800 135 V192 H816" marker-end="url(#a)"/>
+
+  <text class="s" x="480" y="262" text-anchor="middle">Every number on screen comes from the model's output for the frame on screen. Nothing is simulated.</text>
+</svg>

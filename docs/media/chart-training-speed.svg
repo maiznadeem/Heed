@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 380" width="800" height="380" role="img" aria-labelledby="t d">
+  <title id="t">Time for a full 5-fold check</title>
+  <desc id="d">2024 run: 8 h 25 m 30 s. Fast trainer: EfficientNet-B0 736 s, ResNet-18 346 s, DINOv2 ViT-B/14 frozen 128 s, CLIP ViT-B/16 frozen 112 s, DINOv2 ViT-S/14 frozen 64 s.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #7d8590; }
+    .h { font-size: 19px; font-weight: 600; }
+    .s { font-size: 13px; }
+    .l { font-size: 14px; font-weight: 600; }
+    .vo { font-size: 13px; font-weight: 700; }
+    .v { font-size: 13px; font-weight: 700; fill: #ffffff; }
+    .ax { stroke: #7d8590; stroke-opacity: .35; stroke-width: 1; }
+  </style>
+  <text class="h" x="20" y="30">Time for a full 5-fold check, start to last score</text>
+  <text class="s" x="20" y="52">Competition photos. Linear time axis: the short bars really are that short.</text>
+
+  <!-- x = 300 + 440 * seconds / 30330 (8 h 25 m 30 s) -->
+  <line class="ax" x1="300" y1="72" x2="300" y2="322"/>
+
+  <text class="l" x="20" y="96">2024 notebook</text>
+  <text class="s" x="20" y="113">EfficientNet-B3, one P100</text>
+  <rect x="300" y="82" width="440" height="26" rx="4" fill="#d9773b"/>
+  <text class="v" x="730" y="100" text-anchor="end">8 h 25 m 30 s</text>
+
+  <text class="l" x="20" y="142">EfficientNet-B0, fine-tuned</text>
+  <rect x="300" y="128" width="10.7" height="26" rx="2" fill="#3d8bd4"/>
+  <text class="vo" x="320" y="146">736 s, 41x faster</text>
+
+  <text class="l" x="20" y="184">ResNet-18, fine-tuned</text>
+  <rect x="300" y="170" width="5" height="26" rx="2" fill="#3d8bd4"/>
+  <text class="vo" x="320" y="188">346 s, 88x faster</text>
+
+  <text class="l" x="20" y="226">DINOv2 ViT-B/14, frozen</text>
+  <rect x="300" y="212" width="2" height="26" fill="#3d8bd4"/>
+  <text class="vo" x="320" y="230">128 s, 238x faster</text>
+
+  <text class="l" x="20" y="268">CLIP ViT-B/16, frozen</text>
+  <rect x="300" y="254" width="2" height="26" fill="#3d8bd4"/>
+  <text class="vo" x="320" y="272">112 s, 271x faster</text>
+
+  <text class="l" x="20" y="310">DINOv2 ViT-S/14, frozen</text>
+  <rect x="300" y="296" width="2" height="26" fill="#3d8bd4"/>
+  <text class="vo" x="320" y="314">64 s, 474x faster</text>
+
+  <text class="s" x="20" y="350">New runs: Kaggle, two T4 GPUs, including decoding every JPEG and loading weights. Run against run, not like</text>
+  <text class="s" x="20" y="370">for like: the 2024 run was 10 epochs of a bigger model on one P100 and included test-set inference.</text>
+</svg>
