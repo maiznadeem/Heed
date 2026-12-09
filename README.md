@@ -152,12 +152,15 @@ of car 1, true orientation only, played at 10 a second; 4,164 frames, four class
 **Which key these figures use.** Every precision figure for the car 1, car 2 and FORM clips in this README is
 scored against the datasets' own folder labels, which name a whole picture sequence ("Yawning", "Using Phone", ...).
 I later checked all 868 frames of the car 1 yawning clip one by one: 644 show a real yawn and 224 show the driver
-smiling, talking or with a closed mouth. Against that frame-exact key, 69 of v20's 252 alert frames in the yawning clip
-fall on a frame where the yawn has just ended, all of them within one second after a real yawn (the alert stays up
-while the smoothing and the hold catch up). So the accurate wording is: **every alert came during a real distraction
-or within a second after it**; none fell on the 1,072 attentive frames. The phone, looking-away and attentive clips are
-single sustained behaviours and were not frame-checked. Against the frame-exact key, v20 shows a real yawn as a
-distraction on 28% of yawning frames (183 of 644).
+smiling, talking or with a closed mouth. The last 207 frames of that clip (from 66.2 s) turn out to be single pictures
+from many different recordings in a row, a slideshow rather than video; no model raises an alert anywhere in that
+stretch. In the 661 frames that are real video, 487 show a real yawn. Against the frame-exact key, 69 of v20's 252
+alert frames in the yawning clip fall on a frame where the driver is not yawning: 68 of them in the second after a
+yawn ended (the alert stays up while the smoothing and the hold catch up), and one at 25.1 s, 1.1 s after one yawn and
+0.1 s before the next. So the accurate wording is: **every alert came during a real distraction or within about a
+second after it**; none fell on the 1,072 attentive frames. The phone, looking-away and attentive clips are single
+sustained behaviours and were not frame-checked. Against the frame-exact key, v20 shows a real yawn as a distraction
+on 183 yawning frames: 28% of all 644, or 38% of the 487 in real video.
 
 Raw top-1 on every frame, no threshold: 87%. When the app is not sure it says "Watching", and it says so often: it
 is built to be right when it speaks. This is one car in one direction (see [Limits](#limits)).
@@ -231,8 +234,9 @@ Through the app on the four car 1 clips (car 1 unseen), threshold 0.8: 2,052 ale
 as distracted, none on the 1,072
 attentive frames, 66% of distracted frames caught (v20 62%, v22 75%); phone 100%, looking away 74%, yawning 14%. A
 wrong distraction name appears on 2 alert frames (v20 31, v22 88). Against the frame-exact yawn key, v27two shows a real yawn as a
-distraction on 13% of yawning frames (85 of 644; v20 28%), and 36 of its 121 yawn-clip alert frames are in the second
-after a yawn ended. Its yawning is the one place it is clearly behind v20. It runs at about 19 frames a second on the graphics
+distraction on 85 yawning frames (13% of all 644, 17% of the 487 in real video; v20 28% and 38%), and 36 of its 121
+yawn-clip alert frames are in the second after a yawn ended. Counted as whole yawns in real video, v27two alerts on 7
+of 15 and v20 on 13 of 15. Its yawning is the one place it is clearly behind v20. It runs at about 19 frames a second on the graphics
 card. A model that never saw NITYMED finds its night yawns only 1% of the time, so yawning on a new kind of footage
 still needs that kind of footage in training.
 
