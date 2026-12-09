@@ -340,6 +340,11 @@ larger multi-car sets are released for research use under agreements I have not 
   (7,900 frames). 177 alerts, all on distracted frames, none on 3,803 attentive frames, but only 4% of the 4,097
   distracted frames raised an alert. Phone on car 2 was shown 63% of the time and never wrongly. Looking away on
   car 2, and eating and grooming on the vlog drivers, never raised an alert: almost all were shown as attentive.
+- **Balancing the classes does not fix it.** On the bench, a class-balanced head lifts eating recall on unseen vlog
+  drivers from 0.05 to 0.37, but two of three eating calls are then wrong, and alert precision on car 1 falls from
+  1.00 to 0.80. Only 24 vlog drivers are seen eating and 17 grooming; the model needs more drivers, not another head.
+- **Vlog alerts are rare and not proven reliable.** Per frame over all 64 held-out vlog drivers, the shipped recipe
+  raises 18 alerts at 0.8 and 6 are wrong. In the app test above no alert came from a vlog clip at all.
 - **The small car's score is unstable.** Car 2 held out moved from 48.8% (version 13) to 73.7% (version 15) with the
   same model family and different fold partners and labels.
 - **The real-car skill comes from the other car.** When both cars were held out together, accuracy on them was 25.4%.
