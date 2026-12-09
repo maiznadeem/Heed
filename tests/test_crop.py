@@ -61,3 +61,14 @@ def test_preprocess_equals_manual_crop_then_squash():
     frame = np.random.default_rng(2).integers(0, 256, (108, 192, 3), dtype=np.uint8)
     want = np.asarray(Image.fromarray(frame[:, 24:168, ::-1]).resize((64, 64), Image.BILINEAR), np.float32)
     np.testing.assert_array_equal(preprocess(frame, 64, CropConfig())[0].transpose(1, 2, 0), want)
+
+
+@pytest.mark.parametrize("value, cpu_only", [("cpu", True), ("CPU", True), (" Cpu ", True), ("", False), ("dml", False)])
+def test_provider_env_is_case_insensitive(monkeypatch, value, cpu_only):
+    import importlib.util
+    import ddd.config
+    monkeypatch.setenv("DDD_PROVIDER", value)
+    spec = importlib.util.spec_from_file_location("config_copy", ddd.config.__file__)   # a fresh copy, not a reload
+    cfg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cfg)
+    assert (cfg.PREFERRED == ["CPUExecutionProvider"]) is cpu_only

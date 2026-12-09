@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 406" width="800" height="406" role="img" aria-labelledby="t d">
-  <title id="t">Alerts in the app on clips it never saw</title>
-  <desc id="d">Car 1 unseen, threshold 0.9: precision 1.00, recall 0.47. Threshold 0.8: precision 1.00, recall 0.62. Car 2 and vlog clips unseen, threshold 0.95: precision 1.00, recall 0.01.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 416" width="800" height="416" role="img" aria-labelledby="t d">
+  <title id="t">Alerts in the app on a car it never saw</title>
+  <desc id="d">Car 1 unseen, true-orientation pictures, model v20, threshold 0.8, 4,164 frames: alert precision 1.00, alert recall 0.62. Shown as a distraction: phone 0.97, looking away 0.51, yawning 0.29. No alert on any of 1,072 attentive frames.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #7d8590; }
     .h { font-size: 19px; font-weight: 600; }
@@ -10,40 +10,48 @@
     .vo { font-size: 13px; font-weight: 700; }
     .ax { stroke: #7d8590; stroke-opacity: .35; stroke-width: 1; }
   </style>
-  <text class="h" x="20" y="30">Alerts in the app, on clips it never saw</text>
-  <text class="s" x="20" y="52">Frame level, after smoothing and the hold. An alert is any distracted class shown on screen.</text>
+  <text class="h" x="20" y="30">Alerts in the app, on a car it never saw</text>
+  <text class="s" x="20" y="52">Car 1, true orientation, model v20, threshold 0.8, 4,164 frames. After smoothing and the hold.</text>
 
   <!-- axis: x = 300 + 450 * value -->
-  <line class="ax" x1="300" y1="72" x2="300" y2="322"/>
-  <line class="ax" x1="525" y1="72" x2="525" y2="322" stroke-dasharray="3 4"/>
-  <line class="ax" x1="750" y1="72" x2="750" y2="322" stroke-dasharray="3 4"/>
-  <text class="s" x="300" y="340" text-anchor="middle">0</text>
-  <text class="s" x="525" y="340" text-anchor="middle">0.5</text>
-  <text class="s" x="750" y="340" text-anchor="middle">1</text>
+  <line class="ax" x1="300" y1="72" x2="300" y2="332"/>
+  <line class="ax" x1="525" y1="72" x2="525" y2="332" stroke-dasharray="3 4"/>
+  <line class="ax" x1="750" y1="72" x2="750" y2="332" stroke-dasharray="3 4"/>
+  <text class="s" x="300" y="350" text-anchor="middle">0</text>
+  <text class="s" x="525" y="350" text-anchor="middle">0.5</text>
+  <text class="s" x="750" y="350" text-anchor="middle">1</text>
 
-  <text class="l" x="20" y="100">Car 1 unseen, threshold 0.9</text>
-  <text class="s" x="20" y="118">model v20, 8,790 frames</text>
-  <rect x="300" y="82" width="450" height="24" rx="4" fill="#2f9e6e"/>
-  <text class="v" x="740" y="99" text-anchor="end">1.00</text>
-  <rect x="300" y="110" width="211.5" height="24" rx="4" fill="#3d8bd4"/>
-  <text class="v" x="501" y="127" text-anchor="end">0.47</text>
+  <text class="l" x="20" y="92">Alert precision</text>
+  <text class="s" x="20" y="109">1,910 alerts</text>
+  <rect x="300" y="82" width="450" height="26" rx="4" fill="#2f9e6e"/>
+  <text class="v" x="740" y="100" text-anchor="end">1.00</text>
 
-  <text class="l" x="20" y="180">Car 1 unseen, threshold 0.8</text>
-  <text class="s" x="20" y="198">model v20, same 8,790 frames</text>
-  <rect x="300" y="162" width="450" height="24" rx="4" fill="#2f9e6e"/>
-  <text class="v" x="740" y="179" text-anchor="end">1.00</text>
-  <rect x="300" y="190" width="279" height="24" rx="4" fill="#3d8bd4"/>
-  <text class="v" x="569" y="207" text-anchor="end">0.62</text>
+  <text class="l" x="20" y="134">Alert recall</text>
+  <text class="s" x="20" y="151">3,092 distracted frames</text>
+  <rect x="300" y="124" width="279" height="26" rx="4" fill="#3d8bd4"/>
+  <text class="v" x="569" y="142" text-anchor="end">0.62</text>
 
-  <text class="l" x="20" y="260">Car 2 + vlogs unseen, 0.95</text>
-  <text class="s" x="20" y="278">model v19, 15,129 frames</text>
-  <rect x="300" y="242" width="450" height="24" rx="4" fill="#2f9e6e"/>
-  <text class="v" x="740" y="259" text-anchor="end">1.00</text>
-  <rect x="300" y="270" width="4.5" height="24" rx="2" fill="#3d8bd4"/>
-  <text class="vo" x="312" y="287">0.01</text>
+  <text class="l" x="20" y="186">On the phone</text>
+  <text class="s" x="20" y="203">1,124 frames</text>
+  <rect x="300" y="176" width="436.5" height="26" rx="4" fill="#3d8bd4"/>
+  <text class="v" x="726" y="194" text-anchor="end">0.97</text>
 
-  <rect x="20" y="362" width="14" height="14" rx="3" fill="#2f9e6e"/>
-  <text class="s" x="42" y="374">Precision: share of alerts that were on truly distracted frames</text>
-  <rect x="20" y="382" width="14" height="14" rx="3" fill="#3d8bd4"/>
-  <text class="s" x="42" y="394">Recall: share of truly distracted frames that got an alert</text>
+  <text class="l" x="20" y="228">Looking away</text>
+  <text class="s" x="20" y="245">1,100 frames</text>
+  <rect x="300" y="218" width="229.5" height="26" rx="4" fill="#3d8bd4"/>
+  <text class="v" x="519" y="236" text-anchor="end">0.51</text>
+
+  <text class="l" x="20" y="270">Yawning</text>
+  <text class="s" x="20" y="287">868 frames</text>
+  <rect x="300" y="260" width="130.5" height="26" rx="4" fill="#3d8bd4"/>
+  <text class="v" x="420" y="278" text-anchor="end">0.29</text>
+
+  <text class="l" x="20" y="312">Attentive</text>
+  <text class="s" x="20" y="329">1,072 frames</text>
+  <text class="vo" x="310" y="320">0: no alert on any attentive frame</text>
+
+  <rect x="20" y="372" width="14" height="14" rx="3" fill="#2f9e6e"/>
+  <text class="s" x="42" y="384">Precision: share of alerts that were on truly distracted frames</text>
+  <rect x="20" y="392" width="14" height="14" rx="3" fill="#3d8bd4"/>
+  <text class="s" x="42" y="404">Recall: share of truly distracted frames shown as a distraction, overall and per class</text>
 </svg>

@@ -9,10 +9,11 @@ WEB = Path(__file__).resolve().parent / "web"
 DEFAULT_OUT = Path(os.environ.get("DDD_OUT") or REPO / "sessions")
 DEFAULT_PORT = 4873
 
-# ONNX Runtime execution providers, in order of preference. Add "DmlExecutionProvider" here later for DirectML.
+# ONNX Runtime execution providers, in order of preference.
 # Graphics card first when the installed onnxruntime has DirectML (pip install onnxruntime-directml), else the CPU.
-# DDD_PROVIDER=cpu forces the CPU. Measured on an RX 6700 XT: 10 ms a frame against 78 ms on four CPU threads.
-PREFERRED = ["CPUExecutionProvider"] if os.environ.get("DDD_PROVIDER") == "cpu" else ["DmlExecutionProvider", "CPUExecutionProvider"]
+# DDD_PROVIDER=cpu (any case) forces the CPU. Measured on an RX 6700 XT: 10 ms a frame against 78 ms on four CPU threads.
+PREFERRED = (["CPUExecutionProvider"] if os.environ.get("DDD_PROVIDER", "").strip().lower() == "cpu"
+             else ["DmlExecutionProvider", "CPUExecutionProvider"])
 
 
 def providers():

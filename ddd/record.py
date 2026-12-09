@@ -1,6 +1,6 @@
 """The per-frame session record the film is cut from.
 
-<out>/<YYYYMMDD-HHMMSS>-<source>/
+<out>/<YYYYMMDD-HHMMSS>-<source>[-2, -3, ... when that name is taken]/
   session.json   model JSON + onnx sha256, source, smoothing and crop config, app commit, runtime, start/end,
                  alert_threshold (alert mode only)
   frames.jsonl   one line per processed frame (the same state the page receives; p_distracted in alert mode only)
@@ -35,8 +35,14 @@ def app_commit() -> str:
 class Recorder:
     def __init__(self, out: Path, source, model, smoothing: config.SmoothingConfig, mode: str):
         start = datetime.now()
-        self.dir = Path(out) / f"{start:%Y%m%d-%H%M%S}-{source.slug}"
-        self.dir.mkdir(parents=True, exist_ok=False)
+        n = 1
+        while True:               # two runs in the same second: -2, -3, ... after the source name
+            self.dir = Path(out) / f"{start:%Y%m%d-%H%M%S}-{source.slug}{f'-{n}' if n > 1 else ''}"
+            try:
+                self.dir.mkdir(parents=True, exist_ok=False)
+                break
+            except FileExistsError:
+                n += 1
         self.session = {
             "mode": mode,
             "model": model.meta,

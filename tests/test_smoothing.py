@@ -144,3 +144,41 @@ def test_alert_mode_smoother_holds_and_reports_share():
     # today's rule would show phone here (0.70 >= unsure_below)
     plain, _ = feed(Smoother(CFG), 0, 2.0, np.array([0.30, 0.70, 0, 0, 0, 0, 0]))
     assert plain[-1].shown == 1 and plain[-1].p_distracted is None
+
+
+SHARP = SmoothingConfig(tau=1e-6, min_hold=0.5, unsure_below=0.4)   # tau ~0: smoothed == raw
+PHONE, AWAY = np.array([0.01, 0.60, 0, 0, 0.39, 0, 0]), np.array([0.01, 0.39, 0, 0, 0.60, 0, 0])
+
+
+def test_alert_mode_holds_the_group_so_trading_distractions_still_show():
+    sm = Smoother(SHARP, TONES7, 0.95)
+    _, t = feed(sm, 0, 1.0, np.array([0.98, 0.01, 0, 0, 0, 0, 0.01]))
+    assert sm.shown == 0
+    rs = []
+    for k in range(12):                     # phone and away trade places every 0.2 s: shorter than the 0.5 s hold
+        out, t = feed(sm, t, 0.2, PHONE if k % 2 == 0 else AWAY)
+        rs += out
+    first = next(k for k, r in enumerate(rs) if r.shown != 0)
+    assert first * DT == pytest.approx(0.5, abs=DT)                   # distracted after one hold
+    assert all(r.shown in (1, 4) for r in rs[first:])                  # and stays distracted
+    assert all(r.shown == (1 if r.probs[1] > r.probs[4] else 4) for r in rs[first:])   # the most probable, at once
+    assert all(r.event["class"] in (1, 4) for r in rs[first:] if r.event) and sum(bool(r.event) for r in rs) > 2
+    assert all(r.shown_conf == pytest.approx(0.99 / 1.0) for r in rs[first:])          # the distracted share
+    # the same feed without alert mode: each class keeps restarting the hold, the shown state never moves
+    sm = Smoother(SHARP)
+    _, t = feed(sm, 0, 1.0, np.array([0.98, 0.01, 0, 0, 0, 0, 0.01]))
+    for k in range(12):
+        out, t = feed(sm, t, 0.2, PHONE if k % 2 == 0 else AWAY)
+        assert all(r.shown == 0 and not r.event for r in out)
+
+
+def test_alert_mode_confidence_is_the_share_that_set_the_state():
+    sm = Smoother(SHARP, TONES7, 0.95)
+    rs, t = feed(sm, 0, 1.0, np.array([0.80, 0.02, 0.01, 0, 0, 0, 0.17]))
+    assert rs[-1].shown == 0 and rs[-1].shown_conf == pytest.approx(0.80 / 0.83)          # 1 - distracted share
+    assert rs[-1].event is None and next(r for r in rs if r.event).event["conf"] == pytest.approx(0.80 / 0.83)
+    rs, t = feed(sm, t, 1.0, np.array([0.01, 0.50, 0.40, 0, 0, 0, 0.09]))
+    assert rs[-1].shown == 1 and rs[-1].shown_conf == pytest.approx(0.90 / 0.91)          # distracted share
+    np.testing.assert_allclose(rs[-1].probs, [0.01, 0.50, 0.40, 0, 0, 0, 0.09])         # class list unchanged
+    rs, _ = feed(sm, t, 1.0, np.array([0.01, 0.01, 0, 0, 0, 0, 0.98]))
+    assert rs[-1].shown == 6 and rs[-1].shown_conf == pytest.approx(0.98)                # idle: its probability

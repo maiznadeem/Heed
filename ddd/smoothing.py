@@ -7,7 +7,10 @@
   seconds. Every change is one event {t, class, conf}.
 - Before any candidate has held for `min_hold`, the shown state is NOT_SURE (no event for that).
 - High-precision alert mode (the model JSON has `alert_threshold`): the candidate comes from `alert_state` over the
-  smoothed probabilities instead of the top class; the hold is the same.
+  smoothed probabilities instead of the top class. The hold times its group (distracted, ok, idle, not sure), so two
+  distracted classes trading places still show as distracted; once a group is shown, its most probable class is shown
+  and may switch within the group at once (each switch is an event). The shown confidence is the share that set the
+  state: the distracted share for a distracted state, 1 minus it for ok.
 """
 import math
 from dataclasses import dataclass, field
@@ -71,7 +74,8 @@ class SmoothResult:
     probs: np.ndarray      # smoothed probabilities
     top: int               # argmax of the smoothed probabilities
     shown: int             # class index, or NOT_SURE
-    shown_conf: float      # smoothed probability of the shown class (top smoothed probability when NOT_SURE)
+    shown_conf: float      # smoothed probability of the shown class (top smoothed probability when NOT_SURE);
+                           # alert mode: the distracted share (distracted state) or 1 minus it (ok state)
     since_t: float         # time the shown state began
     event: dict | None     # {"t", "class", "conf"} when the shown state changed on this frame
     p_distracted: float | None = None   # alert mode only: distracted_share of the smoothed probabilities
@@ -105,14 +109,26 @@ class Smoother:
         else:
             cand = alert_state(self.probs, self.tones, self.alert_threshold)
             p_dis = distracted_share(self.probs, self.tones)
-        if cand != self.candidate:
-            self.candidate, self.candidate_since = cand, t
+        key = self._key(cand)        # the hold times the class, or in alert mode its group
+        if key != self.candidate:
+            self.candidate, self.candidate_since = key, t
 
         event = None
-        if cand != self.shown and t - self.candidate_since >= self.cfg.min_hold - 1e-9:
+        if cand != self.shown and (key == self._key(self.shown) or t - self.candidate_since >= self.cfg.min_hold - 1e-9):
             self.shown, self.since_t = cand, t
-            event = {"t": t, "class": cand, "conf": self._conf(top)}
-        return SmoothResult(self.probs.copy(), top, self.shown, self._conf(top), self.since_t, event, p_dis)
+            event = {"t": t, "class": cand, "conf": self._conf(top, p_dis)}
+        return SmoothResult(self.probs.copy(), top, self.shown, self._conf(top, p_dis), self.since_t, event, p_dis)
 
-    def _conf(self, top: int) -> float:
+    def _key(self, k: int):
+        """Alert mode: the group a state belongs to ("dis", "ok", "idle" or NOT_SURE); once a group is shown, its most
+        probable class is shown and may change within the group without a new hold. Otherwise the class itself."""
+        if self.alert_threshold is None or k == NOT_SURE:
+            return k
+        return "dis" if self.tones[k] in DISTRACTED else self.tones[k]
+
+    def _conf(self, top: int, p_dis: float | None) -> float:
+        """Alert mode: the share that set the state (p_dis for distracted, 1 - p_dis for ok). Else the class's probability."""
+        key = self._key(self.shown)
+        if p_dis is not None and key in ("dis", "ok"):
+            return float(p_dis if key == "dis" else 1 - p_dis)
         return float(self.probs[top] if self.shown == NOT_SURE else self.probs[self.shown])

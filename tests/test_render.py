@@ -51,3 +51,21 @@ def test_hello_carries_what_the_page_keeps_off_screen():
     h = session_hello(s)
     assert h["model"]["alert_threshold"] == 0.9 and h["model"]["display_name"] == "Heed v20"
     assert h["model"]["model"] == meta["model"] and h["source"]["name"] == "car1_phone.mp4"
+
+
+def test_find_chrome(monkeypatch, tmp_path):
+    import pytest
+    from ddd import render
+    monkeypatch.setenv("DDD_CHROME", "/opt/my/chrome")
+    assert render.find_chrome() == "/opt/my/chrome"
+    monkeypatch.delenv("DDD_CHROME")
+    monkeypatch.setattr(render.shutil, "which", lambda n: "/usr/bin/chromium" if n == "chromium" else None)
+    assert render.find_chrome() == "/usr/bin/chromium"
+    monkeypatch.setattr(render.shutil, "which", lambda n: None)
+    exe = tmp_path / "chrome.exe"
+    exe.write_text("")
+    monkeypatch.setattr(render, "CHROME_PATHS", (str(tmp_path / "missing"), str(exe)))
+    assert render.find_chrome() == str(exe)
+    monkeypatch.setattr(render, "CHROME_PATHS", ())
+    with pytest.raises(FileNotFoundError, match="DDD_CHROME"):
+        render.find_chrome()

@@ -34,7 +34,8 @@ CLASSES = ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"]
 LABELS = ["Safe driving", "Texting, right hand", "On the phone, right hand", "Texting, left hand",
           "On the phone, left hand", "Operating the radio", "Drinking", "Reaching behind",
           "Hair and makeup", "Talking to passenger"]
-DATA = next((d for d in ("vlogs", "heed") if os.environ.get("DD_DATA") == d or f"--data={d}" in sys.argv), "statefarm")
+_DATA_ARG = next((s.partition("=")[2] or n for s, n in zip(sys.argv, sys.argv[1:] + [""]) if s.split("=")[0] == "--data"), None)
+DATA = next((d for d in ("vlogs", "heed") if os.environ.get("DD_DATA") == d or _DATA_ARG == d), "statefarm")   # needed at import
 REAL = DATA != "statefarm"      # frames of real front-view video rather than the competition photos
 if DATA == "vlogs":   # frames of real front-view video (Creative Commons vlogs): the behaviours that footage supports
     CLASSES = ["safe", "talking", "eat_drink", "groom", "phone"]
@@ -151,7 +152,11 @@ def decode_videos(paths, store, out):
 
 def person_crops(store):
     """Replace every stored frame by a square crop around the largest person in it (the driver), so the backbone
-    sees the person more than the car. Frames where no person is found stay whole."""
+    sees the person more than the car. Frames where no person is found stay whole. The frames are changed in place,
+    so a marker beside them says "started", then "done": --reuse never crops twice nor uses half-cropped frames."""
+    if crop_mark(store) == "done":
+        return print("person crops: the reused frames are cropped already", flush=True)
+    crop_mark(store, "started")
     from torchvision.models.detection import fasterrcnn_mobilenet_v3_large_fpn
     dev = torch.device("cuda:0")
     det = fasterrcnn_mobilenet_v3_large_fpn(weights="DEFAULT", box_score_thresh=0.5, min_size=384, max_size=384).to(dev).eval()
@@ -172,6 +177,7 @@ def person_crops(store):
                 x[s + i] = (crop[0] * 255).round().clamp(0, 255).byte().cpu().numpy()
                 found += 1
     x.flush()
+    crop_mark(store, "done")
     print(f"person crops: {found} of {len(x)} frames", flush=True)
 
 
@@ -186,14 +192,19 @@ def heed_frames(cfg):
     ov = glob.glob(OUT + "/overrides.csv")                 # the blind second look at the labels that mattered most
     if ov:
         o = pd.read_csv(ov[0], dtype={"video": str}).rename(columns={"label": "new", "sure": "new_sure"})
+        bad = sorted(set(o["new"].dropna()) - set(CLASSES))
+        assert not bad, f"overrides.csv has labels that are not classes: {bad}"
         v = v.merge(o, on=["video", "t"], how="left")
         hit = v["new"].notna() & (v["kind"] == "sparse")
         v.loc[hit, "classname"] = v.loc[hit, "new"]
         v.loc[hit, "conf"] = v.loc[hit, "new_sure"].map({"yes": "high", "no": "low"})
-        sp = v["classname"].where(v["kind"] == "sparse")   # an in-between frame keeps a label only when both sides agree
-        before, after = sp.groupby(v["video"]).ffill(), sp.groupby(v["video"]).bfill()
+        # an in-between frame keeps a label only when the nearest hand labels on both sides agree, in time order;
+        # a hand label the map leaves out ("" here) still counts as a side, so it blocks the fill
+        s = v.sort_values(["video", "t"], kind="stable")
+        sp = s["classname"].fillna("").where(s["kind"] == "sparse")
+        before, after = sp.groupby(s["video"]).ffill(), sp.groupby(s["video"]).bfill()
         dense = v["kind"] == "dense"
-        v.loc[dense, "classname"] = before.where(before == after)[dense]
+        v.loc[dense, "classname"] = before.where((before == after) & (before != "")).reindex(v.index)[dense]
         print("label corrections applied:", int(hit.sum()), flush=True)
     v = v[v["classname"].notna()].rename(columns={"channel": "subject", "file": "img"})
     v["path"], v["source"] = os.path.dirname(hits[0]) + "/" + v["img"], "vlog"
@@ -219,16 +230,67 @@ def heed_frames(cfg):
     return df
 
 
+def crop_mark(store, state=None):
+    """The person-crop marker beside the stored frames: None (whole frames), "started" or "done". `state` writes it."""
+    p = f"{SHM}/cropped{store}"
+    if state:
+        with open(p, "w") as fh:
+            fh.write(state)
+    return open(p).read().strip() if os.path.exists(p) else None
+
+
+def kept(df, cfg):
+    """Rows the shipped model trains on: every subject but those named by --final-without (each must exist)."""
+    out = [s for s in str(cfg.get("final_without") or "").split(";") if s]
+    unknown = sorted(set(out) - set(df["subject"].astype(str)))
+    assert not unknown, f"--final-without names no subject in the data: {unknown}"
+    return ~df["subject"].astype(str).isin(out).values
+
+
+def make_splits(df, cfg):
+    """Writes splits.npz (row indices per job) from this run's folds, seed and --final-without; returns the held-out
+    subjects per fold."""
+    from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
+    hand = (df["kind"] == "sparse").values if "kind" in df else np.ones(len(df), bool)   # only these are scored
+    splits, held = {}, {}
+    sgkf = StratifiedGroupKFold(n_splits=cfg["folds"], shuffle=True, random_state=cfg["seed"])
+    for f, (tr, va) in enumerate(sgkf.split(df, df["y"], groups=df["subject"])):
+        held[f"cv{f}"] = sorted(df["subject"].iloc[va].unique())
+        assert not set(held[f"cv{f}"]) & set(df["subject"].iloc[tr]), "driver leak"
+        splits[f"cv{f}_tr"], splits[f"cv{f}_va"] = tr, va[hand[va]]
+    if DATA == "heed":                                   # the two real cars are never held out together
+        where = {s: f for f in range(cfg["folds"]) for s in held[f"cv{f}"] if s.startswith("ala_")}
+        if len(where) == 2 and len(set(where.values())) == 1:
+            f = where["ala_car2"]
+            g = (f + 1) % cfg["folds"]
+            rows = np.flatnonzero((df["subject"] == "ala_car2").values)
+            splits[f"cv{f}_va"], splits[f"cv{f}_tr"] = np.setdiff1d(splits[f"cv{f}_va"], rows), np.union1d(splits[f"cv{f}_tr"], rows)
+            splits[f"cv{g}_tr"], splits[f"cv{g}_va"] = np.setdiff1d(splits[f"cv{g}_tr"], rows), np.union1d(splits[f"cv{g}_va"], rows[hand[rows]])
+            held[f"cv{f}"].remove("ala_car2")
+            held[f"cv{g}"] = sorted(held[f"cv{g}"] + ["ala_car2"])
+    # The 2024 split: StratifiedKFold on `subject`, so every driver is on both sides. One fold shows the inflation.
+    tr, va = next(StratifiedKFold(n_splits=cfg["folds"], shuffle=True, random_state=cfg["seed"]).split(df, df["subject"]))
+    splits["img0_tr"], splits["img0_va"] = tr, va[hand[va]]
+    # the shipped model may leave one person or car out, so footage of them stays unseen (--final-without)
+    splits["final_tr"] = np.flatnonzero(kept(df, cfg))
+    splits["final_va"] = np.arange(0)
+    np.savez(SHM + "/splits.npz", **splits)
+    return held
+
+
 def prepare(cfg, store):
     import pandas as pd
-    from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
     if cfg.get("reuse") and os.path.exists(SHM + "/df.csv"):    # a later run in the same session decodes nothing again
         df = pd.read_csv(SHM + "/df.csv", dtype={"subject": str, "img": str})
+        mark = crop_mark(store)
+        assert mark != "started", "the stored frames are half person-cropped (that run died): run without --reuse"
+        assert mark is None or cfg.get("crop_person"), "the stored frames are person-cropped: add --crop-person or drop --reuse"
+        held = make_splits(df, cfg)                        # the folds of THIS run; only the decode is reused
         saved = json.load(open(SHM + "/prepared.json"))
         json.dump(cfg, open(SHM + "/cfg.json", "w"))
         open(f"{SHM}/ready{store}", "w").close()
         print(f"reused {len(df)} prepared images", flush=True)
-        return df, saved["held"], dict(saved["stats"], reused=True)
+        return df, held, dict(saved["stats"], reused=True)
     if DATA == "heed":
         df = heed_frames(cfg)
     elif DATA == "vlogs":
@@ -253,8 +315,8 @@ def prepare(cfg, store):
             df = df.groupby("subject", group_keys=False).sample(n=24, random_state=cfg["seed"])
         df = df.reset_index(drop=True)
         df["path"] = root + "/imgs/train/" + df["classname"] + "/" + df["img"]
-    hand = (df["kind"] == "sparse").values if "kind" in df else np.ones(len(df), bool)   # only these are scored
     df["y"] = df["classname"].map({c: i for i, c in enumerate(CLASSES)})
+    held = make_splits(df, cfg)                            # before the decode: a bad --final-without stops here
     t = time.time()
     x = np.lib.format.open_memmap(f"{SHM}/x{store}.npy", mode="w+", dtype=np.uint8, shape=(len(df), 3, store, store))
     read_s, decode_s = decode_all(df["path"].tolist(), store, x)
@@ -265,29 +327,6 @@ def prepare(cfg, store):
     del x
     wall = time.time() - t
     np.save(SHM + "/y.npy", df["y"].values.astype(np.int64))
-    splits, held = {}, {}
-    sgkf = StratifiedGroupKFold(n_splits=cfg["folds"], shuffle=True, random_state=cfg["seed"])
-    for f, (tr, va) in enumerate(sgkf.split(df, df["y"], groups=df["subject"])):
-        held[f"cv{f}"] = sorted(df["subject"].iloc[va].unique())
-        assert not set(held[f"cv{f}"]) & set(df["subject"].iloc[tr]), "driver leak"
-        splits[f"cv{f}_tr"], splits[f"cv{f}_va"] = tr, va[hand[va]]
-    if DATA == "heed":                                   # the two real cars are never held out together
-        where = {s: f for f in range(cfg["folds"]) for s in held[f"cv{f}"] if s.startswith("ala_")}
-        if len(where) == 2 and len(set(where.values())) == 1:
-            f = where["ala_car2"]
-            g = (f + 1) % cfg["folds"]
-            rows = np.flatnonzero((df["subject"] == "ala_car2").values)
-            splits[f"cv{f}_va"], splits[f"cv{f}_tr"] = np.setdiff1d(splits[f"cv{f}_va"], rows), np.union1d(splits[f"cv{f}_tr"], rows)
-            splits[f"cv{g}_tr"], splits[f"cv{g}_va"] = np.setdiff1d(splits[f"cv{g}_tr"], rows), np.union1d(splits[f"cv{g}_va"], rows[hand[rows]])
-            held[f"cv{f}"].remove("ala_car2")
-            held[f"cv{g}"] = sorted(held[f"cv{g}"] + ["ala_car2"])
-    # The 2024 split: StratifiedKFold on `subject`, so every driver is on both sides. One fold shows the inflation.
-    tr, va = next(StratifiedKFold(n_splits=cfg["folds"], shuffle=True, random_state=cfg["seed"]).split(df, df["subject"]))
-    splits["img0_tr"], splits["img0_va"] = tr, va[hand[va]]
-    # the shipped model may leave one person or car out, so footage of them stays unseen (--final-without)
-    splits["final_tr"] = np.flatnonzero((~df["subject"].isin(str(cfg.get("final_without") or "").split(";"))).values)
-    splits["final_va"] = np.arange(0)
-    np.savez(SHM + "/splits.npz", **splits)
     json.dump(cfg, open(SHM + "/cfg.json", "w"))
     open(f"{SHM}/ready{store}", "w").close()                 # the waiting training processes start now
     print(f"prepared {len(df)} images of {df['subject'].nunique()} drivers at {store} px in {wall:.1f}s "
@@ -656,7 +695,7 @@ def probe(key, df, held, cfg, t0, runs):
     if cfg["final"]:
         need_onnx()
         import timm
-        keep = torch.from_numpy((~df["subject"].isin(str(cfg.get("final_without") or "").split(";"))).values).to(dev)
+        keep = torch.from_numpy(kept(df, cfg)).to(dev)
         w, b = fit_probe(f[keep], y[keep], cfg.get("l2", 1e-3))               # the shipped head
         R["final_trained_without"] = cfg.get("final_without")
         timm.layers.set_fused_attn(False)                                    # plain attention exports cleanly
@@ -914,6 +953,7 @@ def finish(key, df, held, cfg, clock_start):
         json.dump(dict(model=arch["timm"], file=f"driver_{name}.onnx", input_name="frames", output_name="logits",
                        input="float32 NCHW RGB 0..255, frame squashed to size x size (bilinear)", size=arch["size"],
                        classes=CLASSES, labels=LABELS, temperature=R["temperature"],
+                       trained_without=cfg.get("final_without"),
                        held_out_driver_accuracy=R["held_out_drivers_pooled"]["accuracy"]),
                   open(f"{OUT}/driver_{name}.json", "w"), indent=1)
     return R
@@ -926,7 +966,8 @@ def main():
     ap.add_argument("--probe", default="", help="keys from PROBE: frozen backbone + linear probe, all folds; "
                     "clip+clipl = several backbones' unit-length features side by side, one probe and one ONNX")
     ap.add_argument("--language", action="store_true", help="CLIP with a head written by class descriptions, blended")
-    ap.add_argument("--data", default="statefarm", help="write it as --data=vlogs for the vlog frames")
+    ap.add_argument("--data", default="statefarm", choices=["statefarm", "vlogs", "heed"],
+                    help="statefarm (the competition photos), vlogs or heed; --data heed and --data=heed both work")
     ap.add_argument("--final-without", default=None, help="subjects to leave out of the shipped model, separated by ;")
     ap.add_argument("--save-features", action="store_true", help="probe mode: also write the frozen features")
     ap.add_argument("--crop-person", action="store_true", help="probe mode: crop every frame to the largest person")
@@ -950,6 +991,8 @@ def main():
     a = ap.parse_args()
     if a.worker:
         return worker(a)
+    assert a.data in ("statefarm", DATA), f"--data {a.data} was read as {DATA} at import"
+    assert a.alert == 0 or 0.5 < a.alert < 1, f"--alert must be 0 (off) or between 0.5 and 1, not {a.alert}"
     t0 = time.time()
     assert torch.cuda.is_available(), "No GPU: turn the accelerator on."
     import shutil
@@ -973,7 +1016,8 @@ def main():
     cfg = dict(smoke=a.smoke, seed=a.seed, folds=2 if a.smoke else a.folds, epochs=2 if a.smoke else a.epochs,
                bs=32 if a.smoke else a.bs, start_res=a.start_res, mix_prob=a.mix_prob, watch=a.watch,
                contrast=not a.no_contrast, final=not a.no_final, reuse=a.reuse,
-               final_without=a.final_without, save_features=a.save_features, l2=a.l2, alert=a.alert)
+               final_without=a.final_without, save_features=a.save_features, l2=a.l2, alert=a.alert,
+               crop_person=a.crop_person)
     gpus = torch.cuda.device_count()
     if a.language:
         runs = dict(cfg=cfg, started=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), torch=torch.__version__, models={})

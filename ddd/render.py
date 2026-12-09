@@ -29,7 +29,21 @@ from . import config
 from .pipeline import encode_jpeg
 from .server import Hub, make_hello
 
-CHROME = os.environ.get("DDD_CHROME") or shutil.which("chrome") or shutil.which("google-chrome") or r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+CHROME_NAMES = ("chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
+CHROME_PATHS = ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                *(os.path.join(os.environ[v], r"Google\Chrome\Application\chrome.exe")   # per machine, x86, per user
+                  for v in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA") if os.environ.get(v)))
+
+
+def find_chrome() -> str:
+    """DDD_CHROME, else Chrome or Chromium on the PATH, else the usual macOS and Windows install places."""
+    found = os.environ.get("DDD_CHROME") or next(filter(None, map(shutil.which, CHROME_NAMES)), None) \
+        or next((p for p in CHROME_PATHS if os.path.isfile(p)), None)
+    if not found:
+        raise FileNotFoundError("Google Chrome not found: set DDD_CHROME to the Chrome or Chromium executable")
+    return found
+
+
 SCRATCH = Path(os.environ.get("DDD_SCRATCH") or tempfile.gettempdir())   # where the temporary browser profile lives
 RENDER_JPEG_QUALITY = 95
 CHROME_FLAGS = ["--headless=new", "--hide-scrollbars", "--mute-audio", "--no-first-run", "--no-default-browser-check",
@@ -102,7 +116,7 @@ class Chrome:
         from websockets.sync.client import connect
         self.profile = Path(tempfile.mkdtemp(prefix="chrome-render-", dir=SCRATCH))
         self.proc = subprocess.Popen(
-            [CHROME, *CHROME_FLAGS, f"--force-device-scale-factor={scale}",
+            [find_chrome(), *CHROME_FLAGS, f"--force-device-scale-factor={scale}",
              "--window-size=1920,1080", "--remote-debugging-port=0", f"--user-data-dir={self.profile}", "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port_file = self.profile / "DevToolsActivePort"

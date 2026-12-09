@@ -9,7 +9,7 @@ def onehot(k, n=10):
     return [0.91 if j == k else 0.01 for j in range(n)]
 
 
-def write_session(folder, file, fps, rows, standin=True, model=None):
+def write_session(folder, file, fps, rows, standin=True, model=None, src_frames=None):
     folder.mkdir(parents=True)
     model = model or {"model": "toy", "labels": [f"L{k}" for k in range(10)], "standin": standin}
     session = {"source": {"kind": "file", "path": f"C:/clips/{file}", "fps": fps}, "model_sha256": "ab" * 32,
@@ -18,7 +18,8 @@ def write_session(folder, file, fps, rows, standin=True, model=None):
     n = len(model["labels"])
     with open(folder / "frames.jsonl", "w", encoding="utf-8") as f:
         for i, (raw, shown) in enumerate(rows):
-            f.write(json.dumps({"i": i, "t": i / fps, "src_frame": i, "probs_raw": onehot(raw, n), "shown": shown}) + "\n")
+            src = i if src_frames is None else src_frames[i]
+            f.write(json.dumps({"i": i, "t": i / fps, "src_frame": src, "probs_raw": onehot(raw, n), "shown": shown}) + "\n")
 
 
 @pytest.fixture()
@@ -91,6 +92,24 @@ def test_class_list_from_the_model(tmp_path):
     md = to_markdown(m)
     assert "| true \\ predicted | attentive | phone | eat_drink |" in md and "| eat_drink (no footage) |" in md
     assert m["alerts"] is None and "## Alerts" not in md
+
+
+def test_looped_session_scores_the_first_pass_only(tmp_path):
+    # --loop: 10 fps clip of 10 frames played twice and a bit, src_frame restarts at 0; frame 4 skipped (lag) on pass 1
+    src = [0, 1, 2, 3, 5, 6, 7, 8, 9] + list(range(10)) + [0, 1, 2]
+    rows = [(1, 1)] * 9 + [(0, 0)] * 13                  # the later passes would all be wrong if they were scored
+    write_session(tmp_path / "s" / "20260101-000000-a", "a.mp4", 10, rows, src_frames=src)
+    labels = {"clips": [{"file": "a.mp4", "segments": [{"start_s": 0.0, "end_s": 1.0, "class": "c1"}]}]}
+    m = measure(labels, tmp_path / "s")
+    c1 = next(r for r in m["per_class"] if r["class"] == "c1")
+    assert m["frames_scored"] == 9 and c1["raw_hits"] == 9 and c1["shown_hits"] == 9
+    assert m["frames_after_first_pass"] == 13 and m["clips"][0]["frames_after_first_pass"] == 13
+    md = to_markdown(m)
+    assert "13 frames after the first pass not scored (--loop)" in md and "Only the first pass" in md
+
+
+def test_unlooped_session_reports_nothing_left_out(result):
+    assert result["frames_after_first_pass"] == 0 and "Only the first pass" not in to_markdown(result)
 
 
 def test_alerts(tmp_path):

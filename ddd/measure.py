@@ -5,7 +5,8 @@ Scores recorded sessions against labelled footage. The labels file has the shape
 where a class id is one of the model's `classes` from the sessions' recorded model JSON ("c0".."c9" for the State Farm
 models, e.g. "phone" for others); segments with any other class, e.g. "none", are not scored. A session belongs to a clip when its source file name
 equals the clip's file; with several sessions of one clip the newest is used. A frame is inside a segment when its
-position in the clip, src_frame / fps, is in [start_s, end_s).
+position in the clip, src_frame / fps, is in [start_s, end_s). A session recorded with --loop is scored on its first
+pass only (up to the first frame whose src_frame goes back); the frames left out are counted in the report.
 
 Per true class: frames, raw top-1 hits (argmax of the unsmoothed probabilities) and shown hits (the smoothed, held state
 on screen), with "Not sure" counted separately. When the model has an `alert_threshold`, also alert precision and recall
@@ -70,6 +71,9 @@ def measure(labels: dict, sessions_root: Path) -> dict:
             continue
         fps = session["source"]["fps"]
         rows = [json.loads(l) for l in (d / "frames.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+        # a session recorded with --loop starts src_frame at 0 again on every pass: only the first pass is scored
+        cut = next((k for k in range(1, len(rows)) if rows[k]["src_frame"] < rows[k - 1]["src_frame"]), len(rows))
+        rows, looped = rows[:cut], len(rows) - cut
         n_used = 0
         for s, c in segs:
             seconds[c] += s["end_s"] - s["start_s"]
@@ -81,7 +85,8 @@ def measure(labels: dict, sessions_root: Path) -> dict:
                     raw_cm[c][raw] += 1
                     shown_cm[c][N if r["shown"] == NOT_SURE else r["shown"]] += 1
                     n_used += 1
-        used.append({"clip": clip["file"], "session": d.name, "frames_scored": n_used, "crop": session.get("crop")})
+        used.append({"clip": clip["file"], "session": d.name, "frames_scored": n_used, "crop": session.get("crop"),
+                     "frames_after_first_pass": looped})
     missing = [c["file"] for c in missing if any(class_index(s["class"], classes) is not None for s in c["segments"])]
 
     def ratio(a, b):
@@ -106,7 +111,7 @@ def measure(labels: dict, sessions_root: Path) -> dict:
         "created": datetime.now().isoformat(timespec="seconds"),
         "model": meta.get("model"), "model_sha256": next(iter(models), None), "standin": bool(meta.get("standin")),
         "clips": used, "clips_without_session": missing,
-        "frames_scored": total,
+        "frames_scored": total, "frames_after_first_pass": sum(u["frames_after_first_pass"] for u in used),
         "raw_accuracy": ratio(sum(raw_cm[c][c] for c in range(N)), total),
         "shown_accuracy": ratio(sum(shown_cm[c][c] for c in range(N)), total),
         "shown_not_sure_rate": ratio(sum(shown_cm[c][N] for c in range(N)), total),
@@ -175,7 +180,12 @@ def to_markdown(m: dict) -> str:
         L += [f"| {r['class']} | {'yes' if r['distracted'] else 'no'} | {r['frames']} | {r['shown_distracted']} | "
               f"{f(r['rate'])} |" for r in a["per_true_class"] if r["frames"]]
     L += ["", "## Clips", ""] + [f"- {u['clip']}: session `{u['session']}`, {u['frames_scored']} frames scored, crop "
-                                  f"{(u['crop'] or {}).get('mode', 'none (pre-crop session)')}" for u in m["clips"]]
+                                  f"{(u['crop'] or {}).get('mode', 'none (pre-crop session)')}"
+                                  + (f", {u['frames_after_first_pass']} frames after the first pass not scored (--loop)"
+                                     if u.get("frames_after_first_pass") else "") for u in m["clips"]]
+    if m.get("frames_after_first_pass"):
+        L += ["", f"Only the first pass of a looped session is scored: {m['frames_after_first_pass']} recorded frames "
+                  "after a rewind were left out, so no frame counts twice."]
     if m["clips_without_session"]:
         L += ["", "Labelled clips with no session (not scored): " + ", ".join(m["clips_without_session"])]
     return "\n".join(L) + "\n"

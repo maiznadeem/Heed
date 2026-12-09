@@ -104,3 +104,13 @@ def test_alert_threshold_must_be_in_range():
     for bad in (0.5, 1, 1.2):
         with pytest.raises(ValueError):
             alert_threshold({"alert_threshold": bad})
+
+
+def test_two_sessions_in_the_same_second(tmp_path, monkeypatch):
+    from datetime import datetime
+    from ddd import record
+    from ddd.config import SmoothingConfig
+    fixed = datetime(2026, 1, 1, 12, 0, 0)
+    monkeypatch.setattr(record, "datetime", type("D", (), {"now": staticmethod(lambda: fixed)}))
+    dirs = [record.Recorder(tmp_path, FakeSource(), FakeModel(), SmoothingConfig(), mode="batch").close() for _ in range(3)]
+    assert [d.name for d in dirs] == ["20260101-120000-fake", "20260101-120000-fake-2", "20260101-120000-fake-3"]

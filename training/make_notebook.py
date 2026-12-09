@@ -4,10 +4,11 @@ Usage: python make_notebook.py OUT.ipynb [ddtrain arguments ...]   e.g. --models
 """
 import json
 import pathlib
+import shlex
 import sys
 
 src = (pathlib.Path(__file__).parent / "ddtrain.py").read_text(encoding="utf-8")
-args = " ".join(sys.argv[2:]) or "--models b0"
+args = shlex.join(sys.argv[2:]) or "--models b0"   # quoted, so "a;b" stays one argument in the notebook's shell
 
 
 def cell(kind, text):

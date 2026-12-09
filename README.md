@@ -35,7 +35,7 @@ timeline segment on the page comes from the model's output for the frame on scre
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/media/heed-away.png" alt="Heed showing 'Looking away' while the driver looks down"></td>
+    <td width="33%"><img src="docs/media/heed-away.png" alt="Heed showing 'Looking away' while the driver looks to the side"></td>
     <td width="33%"><img src="docs/media/heed-yawn.png" alt="Heed showing 'Yawning' with its class probabilities and timeline"></td>
     <td width="33%"><img src="docs/media/heed-attentive.png" alt="Heed showing the attentive state on the same car"></td>
   </tr>
@@ -80,7 +80,10 @@ and check the trainer.
 
 Heed's model is trained on real front-facing video: Creative Commons driving vlogs, a two-car dashcam-view dataset
 and a driving-simulator dataset (see [Data and licences](#data-and-licences)). Folds are split by person, and each
-real car is one group, so a whole car is always unseen when it is tested.
+real car is one group, so a whole car is always unseen when it is tested. The two-car set stores about every other
+picture mirrored left to right (see [section 5](#5-a-correction-mirrored-pictures)). The mirrors stay inside their
+own car and a whole car is held out together, so nothing leaks, but the figures in sections 2 and 3 are frame-level
+figures on a set that is half mirrored copies.
 
 Why a frozen backbone: in the leak-free run (notebook version 12, 65,862 frames, 81 groups), a fine-tuned ResNet-18
 learned the car. Over the two real cars, each tested while unseen, it scored 31.0% and found the phone with recall
@@ -117,47 +120,54 @@ matches Kaggle (75.6%).
   Vlog frames are not smoothed.
 - When it only speaks when sure: CLIP-B + CLIP-L, alert when p(distracted) >= 0.95, over all held-out groups:
   10,700 alerts, precision 0.9956, recall 0.398. With the +-5 frame vote, at 0.9: precision 0.9933, recall 0.512.
-- The app runs the single CLIP-B head with l2 1e-2. Two backbones and the vote are on the bench only.
+- The two-backbone model also ran on Kaggle (notebook version 21): 83.6% over all held-out groups, matching the
+  bench. Exported as one model it runs at 19 frames a second on the graphics card. Through the app on car 1 it was
+  not better than the single head, so I did not ship it (that app test used the mirrored clips of section 5 and
+  has not been re-run).
+- The app runs the single CLIP-B head with l2 1e-2. The vote is on the bench only.
 
 ### 4. In the app, on clips it never saw
 
 This is the test that matters most to me: the real app, end to end, with smoothing and the hold, on a car the model
 did not see.
 
-<p align="center"><img src="docs/media/chart-alerts.svg" width="800" alt="Bar chart: car 1 unseen, threshold 0.9: precision 1.00, recall 0.47; threshold 0.8: precision 1.00, recall 0.62; car 2 and vlogs unseen, threshold 0.95: precision 1.00, recall 0.01"></p>
+<p align="center"><img src="docs/media/chart-alerts.svg" width="800" alt="Bar chart: car 1 unseen, threshold 0.8: alert precision 1.00, alert recall 0.62; shown as a distraction: phone 0.97, looking away 0.51, yawning 0.29; no alert on any attentive frame"></p>
 
-**Car 1 unseen** (model v20, trained without car 1 and seven vlog drivers; every third picture of car 1,
-8,790 frames, four classes):
+**Car 1 unseen** (model v20, trained without car 1 and seven vlog drivers; alert threshold 0.8; every sixth picture
+of car 1, true orientation only, played at 10 a second; 4,164 frames, four classes):
 
-| | Threshold 0.9 | Threshold 0.8 |
-|---|---|---|
-| Alerts | 3,091 | 4,116 |
-| Alert precision | 1.00 | 1.00 |
-| Alert recall (of 6,646 distracted frames) | 0.47 | 0.62 |
-| Alerts on the 2,144 attentive frames | none | none |
-| Phone, shown (recall / precision) | 0.95 / 1.00 | 0.99 / 1.00 |
-| Looking away, shown | 0.31 / 0.99 | 0.60 / 0.95 |
-| Yawning, shown | 0.12 / 1.00 | 0.25 / 1.00 |
-| Attentive, shown | 0.19 / 1.00 | 0.32 / 0.97 |
-| Frames left as "Not sure" / "Watching" | 60% | 45% |
+| | Car 1, threshold 0.8 |
+|---|---|
+| Alerts | 1,910 |
+| Alert precision | 1.00 |
+| Alert recall (of 3,092 distracted frames) | 0.62 |
+| Alerts on the 1,072 attentive frames | none |
+| Phone, shown (recall / precision) | 0.97 / 1.00 |
+| Looking away, shown | 0.51 / 0.95 |
+| Yawning, shown | 0.25 / 1.00 (0.29 shown as any distraction) |
+| Attentive, shown | 0.35 / 0.98 |
+| Frames left as "Watching" | 45% |
 
-Raw top-1 on every frame, no threshold: 86%. How much it calls against how often it is right, attentive vs
-distracted, from the same sessions (frame level, before the hold; the thresholds were compared on this same test,
-so the choice among them is not independent):
+Raw top-1 on every frame, no threshold: 87%. When the app is not sure it says "Watching", and it says so often: it
+is built to be right when it speaks. This is one car in one direction (see [Limits](#limits)).
 
-| Threshold | Frames called | Right when it calls |
-|---|---|---|
-| 0.5 | all | 92.5% |
-| 0.7 | 72% | 98.1% |
-| 0.8 | 56% | 99.53% |
-| 0.9 | 40% | 100% |
+### 5. A correction: mirrored pictures
 
-**Car 2 and vlog clips unseen** (model v19, trained without car 2 and seven vlog drivers; 11 held-out clips,
-15,129 frames, threshold 0.95): 88 alerts, all on truly distracted frames (precision 1.00), recall 0.01. Raw, it
-finds the phone on car 2 with recall 0.88 / precision 0.98, but eating 0.05, grooming 0.12, looking away 0.08 and
-yawning 0.12 recall. This direction is weak, and I say so in [Limits](#limits).
+The Ala Mahlak set stores about every other picture mirrored left to right. My first app test built clips by joining
+the pictures in number order, so the driver flipped sides ten times a second, and I did not notice. The flip showed
+up when someone read the published film clips frame by frame. I checked it by pixels on the dataset: in all four
+car 1 folders, every consecutive pair is closer when one picture is flipped, and the orientation follows the file
+number (even is true, odd is mirrored). Car 2 is the same except its yawning folder.
 
-### 5. Speed
+I withdrew every app-level number from those clips and measured again on true-orientation pictures only; section 4
+shows the new figures. At threshold 0.8 the overall result held: every alert was right, and the share of distracted
+frames caught did not change. Looking away is now caught less often than the mirrored clips suggested; phone,
+yawning and attentive moved by a few points. The other app tests (a 0.9 threshold run, a table of how
+much it calls at each threshold, the second car, the two-backbone model) have not been re-run yet, so they are gone
+from this page. The cross-validation figures in sections 2 and 3 stand: the mirrors never cross between training and
+test. The demo media at the top come from the new true-orientation clips.
+
+### 6. Speed
 
 <p align="center"><img src="docs/media/chart-training-speed.svg" width="800" alt="Bar chart of training time: 2024 notebook 8 h 25 m 30 s; EfficientNet-B0 736 s; ResNet-18 346 s; frozen backbones 64 to 128 s"></p>
 
@@ -207,8 +217,10 @@ uv run python -m pytest -q                     # smoothing, crop, records, Host/
 **On a video file** (plays at the clip's own frame rate; opens the page at http://127.0.0.1:4873/):
 
 ```bash
-uv run python -m ddd --source path/to/clip.mp4 --model models/standin_random --loop --out sessions
+uv run python -m ddd --source path/to/clip.mp4 --model models/standin_random --out sessions
 ```
+
+Add `--loop` to play the clip over and over; `ddd.measure` scores only the first pass of a looped session.
 
 **On a live camera** (camera index 0; the raw camera video is saved in the session folder as `camera.mp4`):
 
@@ -232,8 +244,8 @@ seconds). No model runs: the picture comes from the source video, the numbers fr
 uv run python -m ddd.render --session sessions/<session folder> --out film.mp4 --fps 60 --start 20 --end 32
 ```
 
-The renderer needs Google Chrome and ffmpeg. It finds Chrome on the PATH or at the default Windows location; set
-`DDD_CHROME` to point it elsewhere. Sessions are written to `./sessions` unless `DDD_OUT` or `--out` says otherwise.
+The renderer needs Google Chrome (or Chromium) and ffmpeg. It finds Chrome on the PATH or at the usual macOS and
+Windows install places; set `DDD_CHROME` to point it elsewhere. Sessions are written to `./sessions` unless `DDD_OUT` or `--out` says otherwise.
 
 **Measure** recorded sessions against hand labels:
 
@@ -254,12 +266,12 @@ Without `--out`, sessions go to `./sessions` (or the folder named by `DDD_OUT`).
 Kaggle GPU notebook; `training/make_notebook.py` wraps it:
 
 ```bash
-python training/make_notebook.py heed.ipynb --data=heed --probe clip --l2 0.01 --alert 0.9
+python training/make_notebook.py heed.ipynb --data=heed --probe clip --l2 0.01 --alert 0.8
 ```
 
-Upload the notebook, attach the datasets and turn on a GPU. With `--data=heed` it reads three attached sources: the
-vlog frames (a `labels.csv` beside the frames), the Ala Mahlak set and the Driver Activity Dataset. Without `--data`
-it reads the competition photos.
+Upload the notebook, attach the datasets and turn on a GPU. With `--data=heed` (or `--data heed`) it reads three
+attached sources: the vlog frames (a `labels.csv` beside the frames), the Ala Mahlak set and the Driver Activity
+Dataset. Without `--data` it reads the competition photos.
 
 | Mode | What it does |
 |---|---|
@@ -291,7 +303,7 @@ No frames, photos or model weights from any of these sources are in this repo, e
 
 | Source | What it is | Licence | Used for |
 |---|---|---|---|
-| [Ala Mahlak Driver Monitoring Dataset](https://www.kaggle.com/datasets/abdoreldeeb/driver-monitoring-system-dataset) (abdoreldeeb, Kaggle) | Real cars, camera on the dash facing the driver, two cars, parked. Safe 6,858, phone to ear 7,316, looking away 7,030, yawning 6,929 | CC BY 4.0 | Training and the unseen-car tests; the demo media here |
+| [Ala Mahlak Driver Monitoring Dataset](https://www.kaggle.com/datasets/abdoreldeeb/driver-monitoring-system-dataset) (abdoreldeeb, Kaggle) | Real cars, camera on the dash facing the driver, two cars, parked. Safe 6,858, phone to ear 7,316, looking away 7,030, yawning 6,929. About every other picture is stored mirrored left to right | CC BY 4.0 | Training and the unseen-car tests (app tests on true-orientation pictures only); the demo media here |
 | [Driver Activity Dataset](https://www.kaggle.com/datasets/guanhualee/driver-activity-dataset) (guanhualee, Kaggle) | A driving-simulator rig, 15 people; camera o02, the front view | CC BY-SA 4.0 | Training, reported separately as "simulator" |
 | Creative Commons driving vlogs from YouTube | 73 vlogs, 64 drivers, labelled by hand | CC BY | Training; frames kept in a private Kaggle dataset |
 | State Farm Distracted Driver Detection (Kaggle competition) | Competition photos, 26 drivers | Competition rules | Building and checking the trainer only. Not in Heed's model, not in this repo |
@@ -306,15 +318,17 @@ larger multi-car sets are released for research use under agreements I have not 
 - **Eating and grooming on unseen drivers do not work yet.** On vlog drivers left out of training (notebook version
   15): eating or drinking recall 0.04 / precision 0.31 (338 frames), grooming 0.07 / 0.31 (297 frames), phone in the
   vlogs 0.09 / 0.09 (90 frames).
-- **Weak on the second car and on vlog drivers in the app.** With car 2 and vlog clips unseen, alerts are right when
-  they fire but catch 1% of distracted frames (section 4).
+- **Probably weak on the second car and on vlog drivers in the app.** In an earlier app test with car 2 and vlog
+  clips unseen, the alerts were right but caught very little. Its car 2 clips were mirrored (section 5), so that
+  test has to be re-run before I can give numbers.
 - **The small car's score is unstable.** Car 2 held out moved from 48.8% (version 13) to 73.7% (version 15) with the
   same model family and different fold partners and labels.
 - **The real-car skill comes from the other car.** When both cars were held out together, accuracy on them was 25.4%.
   Two cars is not many.
 - **The simulator is hard for it:** 56.0% held out.
-- **One unseen car in the app test.** The car 1 results come from one car in one direction, and the threshold
-  comparison was made on that same test.
+- **One unseen car in the app test.** The car 1 results come from one car in one direction, on 4,164 frames.
+- **Half the real-car pictures are mirrored copies.** The Ala Mahlak set stores about every other picture flipped
+  left to right (section 5). Training and cross-validation use both; the app test uses true-orientation pictures only.
 - **Labels are approximate.** Vlog labels come from small contact-sheet frames. A blind second look at 1,615 of them
   agreed with the first label on 49.2%. The corrections are applied from notebook version 15 on.
 - **Not tested with a live camera.** Camera input is implemented but I have only run recorded video.
