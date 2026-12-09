@@ -134,7 +134,7 @@ did not see.
 
 <p align="center"><img src="docs/media/chart-alerts.svg" width="800" alt="Bar chart: car 1 unseen, threshold 0.8: alert precision 1.00, alert recall 0.62; shown as a distraction: phone 0.97, looking away 0.51, yawning 0.29; no alert on any attentive frame"></p>
 
-**Car 1 unseen** (model v20, trained without car 1 and seven vlog drivers; alert threshold 0.8; every sixth picture
+**Car 1 unseen** (model v20, trained without car 1 and six vlog drivers; alert threshold 0.8; every sixth picture
 of car 1, true orientation only, played at 10 a second; 4,164 frames, four classes):
 
 | | Car 1, threshold 0.8 |
@@ -163,9 +163,37 @@ is built to be right when it speaks. This is one car in one direction (see [Limi
 | 0.95 | 1,016 | 1.00 | none | 33% | 85% | 5% | 1% | 76% |
 
 0.80 was fixed before these clips were scored. 0.70 looks better here, but this table is the test set, so I checked
-0.70 where it was not chosen: the other model, on car 2 and seven vlog drivers it never saw (7,900 scored frames,
+0.70 where it was not chosen: the other model, on car 2 and six vlog drivers it never saw (7,900 scored frames,
 3,803 of them attentive), raised 235 alerts, all on distracted frames, and none on an attentive frame. That shows the alerts stay
 correct at 0.70, not that the 79% carries over, so the demo and every headline figure here stay at 0.80.
+
+**A third car in training (notebook version 22).** I added FORM, 1,560 phone photos of at least 15 people in one more
+car, mostly at night. First the test: the v20 model above had never seen it, and on its pictures (one at a time, no
+smoothing, threshold 0.8) it raised 236 alerts, all on distracted pictures and none on the 390 attentive ones, but
+caught only 20% of the distraction. On 606 frames of four more unseen drivers by day (DrivFace) it raised none.
+
+Then the retrain, same recipe, with every car held out in its own fold (per frame, no smoothing):
+
+| Car held out | Frames | Accuracy | Alerts at 0.8 | Alert precision | Distracted frames caught |
+|---|---|---|---|---|---|
+| Car 1 | 26,374 | 84.2% | 15,601 | 0.997 | 78% |
+| Car 2 | 1,759 | 67.7% | 586 | 0.995 | 44% |
+| Car 3 (FORM) | 1,560 | 51.1% | 377 | 0.987 | 32% |
+
+All held-out groups together: 78.1% over 82 groups. The model built from this run without car 1 (v22), through the
+app on the same four car 1 clips and at the same 0.8:
+
+| | v20 | v22 (third car added) |
+|---|---|---|
+| Alerts | 1,910 | 2,309 |
+| Alert precision | 1.00 | 1.00 |
+| Alerts on the 1,072 attentive frames | none | none |
+| Distracted frames caught | 62% | 75% |
+| Phone / looking away / yawning, shown as a distraction | 97% / 51% / 29% | 99% / 90% / 24% |
+
+One more car in training moved looking away from 51% to 90% on a car neither model saw. (v22 also carries the
+trainer's small label fixes, so the gain is not from the new car alone, and this is one test car.) Yawning did not
+improve (FORM has none), and eating and grooming are untouched. The demo at the top still shows v20.
 
 ### 5. A correction: mirrored pictures
 
@@ -287,7 +315,7 @@ python training/make_notebook.py heed.ipynb --data=heed --probe clip --l2 0.01 -
 
 Upload the notebook, attach the datasets and turn on a GPU. With `--data=heed` (or `--data heed`) it reads three
 attached sources: the vlog frames (a `labels.csv` beside the frames), the Ala Mahlak set and the Driver Activity
-Dataset. Without `--data` it reads the competition photos.
+Dataset. If a `FORM` folder is found (attached, or unzipped under `/kaggle/temp`), it is added as a third car. Without `--data` it reads the competition photos.
 
 | Mode | What it does |
 |---|---|
@@ -321,6 +349,8 @@ No frames, photos or model weights from any of these sources are in this repo, e
 |---|---|---|---|
 | [Ala Mahlak Driver Monitoring Dataset](https://www.kaggle.com/datasets/abdoreldeeb/driver-monitoring-system-dataset) (abdoreldeeb, Kaggle) | Real cars, camera on the dash facing the driver, two cars, parked. Safe 6,858, phone to ear 7,316, looking away 7,030, yawning 6,929. About every other picture is stored mirrored left to right | CC BY 4.0 | Training and the unseen-car tests (app tests on true-orientation pictures only); the demo media here |
 | [Driver Activity Dataset](https://www.kaggle.com/datasets/guanhualee/driver-activity-dataset) (guanhualee, Kaggle) | A driving-simulator rig, 15 people; camera o02, the front view | CC BY-SA 4.0 | Training, reported separately as "simulator" |
+| [FORM: A Dataset for Driver Monitoring System](https://zenodo.org/records/6695771) (Zenodo) | Phone photos from the dash of one car, at least 15 people, mostly at night. Forward 390, looking away 390, phone 780 | CC BY 4.0 | Training from notebook version 22, as a third car |
+| [DrivFace](https://archive.ics.uci.edu/dataset/378/drivface) (UCI) | 606 frames of 4 drivers in a moving car | CC BY 4.0 | Testing only |
 | Creative Commons driving vlogs from YouTube | 73 vlogs, 64 drivers, labelled by hand | CC BY | Training; frames kept in a private Kaggle dataset |
 | State Farm Distracted Driver Detection (Kaggle competition) | Competition photos, 26 drivers | Competition rules | Building and checking the trainer only. Not in Heed's model, not in this repo |
 
@@ -334,8 +364,8 @@ larger multi-car sets are released for research use under agreements I have not 
 - **Eating and grooming on unseen drivers do not work yet.** On vlog drivers left out of training (notebook version
   15): eating or drinking recall 0.04 / precision 0.31 (338 frames), grooming 0.07 / 0.31 (297 frames), phone in the
   vlogs 0.09 / 0.09 (90 frames).
-- **Weak on the second car and on vlog drivers in the app.** Model trained without car 2 and seven vlog drivers, run
-  on true-orientation car 2 pictures and one-minute clips of those drivers, threshold 0.8. The vlog clips carry a
+- **Weak on the second car and on vlog drivers in the app.** Model trained without car 2 and six vlog drivers, run
+  on true-orientation car 2 pictures and seven one-minute clips of those drivers, threshold 0.8. The vlog clips carry a
   hand label every 5 or 10 seconds, corrected by the blind second look; only the frames around a label are scored
   (7,900 frames). 177 alerts, all on distracted frames, none on 3,803 attentive frames, but only 4% of the 4,097
   distracted frames raised an alert. Phone on car 2 was shown 63% of the time and never wrongly. Looking away on
@@ -363,7 +393,7 @@ larger multi-car sets are released for research use under agreements I have not 
   [Ala Mahlak Driver Monitoring Dataset](https://www.kaggle.com/datasets/abdoreldeeb/driver-monitoring-system-dataset)
   by abdoreldeeb on Kaggle, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: frames shown
   inside Heed's interface with the model's output drawn around them, scaled down, and cut to a short loop.
-- **Training data:** the Ala Mahlak set (CC BY 4.0), the Driver Activity Dataset by guanhualee
+- **Training data:** the Ala Mahlak set (CC BY 4.0), FORM (Zenodo record 6695771, CC BY 4.0), the Driver Activity Dataset by guanhualee
   ([CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), and the creators of 73 Creative Commons driving vlogs.
 - **Backbones:** CLIP by OpenAI and DINOv2 by Meta, loaded through [timm](https://github.com/huggingface/pytorch-image-models).
 - **Software:** ONNX Runtime, FastAPI, Uvicorn, OpenCV, NumPy, Pillow, PyTorch, ffmpeg, Chrome.

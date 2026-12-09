@@ -48,6 +48,7 @@ if DATA == "heed":    # every clean front-view source together: vlogs + Ala Mahl
     VLOG_MAP = dict(c0="attentive", cam="attentive", c1="phone", c2="phone", c3="phone", c4="phone", c6="eat_drink",
                     c8="groom", c9="away", c7="away", none="no_driver")
     ALA_MAP = {"Safe Driving": "attentive", "Using Phone": "phone", "Looking Away": "away", "Yawning": "yawn"}
+    FORM_MAP = {"forward": "attentive", "rotated": "away", "on_phonecall": "phone", "mobile_usage": "phone"}
     # Driver Activity Dataset actions (camera o02 faces the driver). a04 checking mirrors and a10 nodding are left out.
     SIM_MAP = dict(a01="attentive", a02="attentive", a03="attentive", a05="eat_drink", a06="groom", a07="away",
                    a08="phone", a09="phone", a11="away")
@@ -182,7 +183,7 @@ def person_crops(store):
 
 
 def heed_frames(cfg):
-    """One table over the three sources. Columns: path, img, subject (one person), classname, source, kind, conf."""
+    """One table over the sources. Columns: path, img, subject (one person), classname, source, kind, conf."""
     import pandas as pd
     parts = []
     hits = glob.glob("/kaggle/input/**/labels.csv", recursive=True)
@@ -214,6 +215,13 @@ def heed_frames(cfg):
     rows = [(f"{os.path.dirname(ala[0])}/{d}/{f}", f"{d}/{f}", "ala_car1" if f[-9:-4].isdigit() and f[-10] == "_" else "ala_car2", c, "ala", "sparse", "high")
             for d, c in ALA_MAP.items() for f in sorted(os.listdir(f"{os.path.dirname(ala[0])}/{d}"))]
     parts.append(pd.DataFrame(rows, columns=parts[0].columns))
+    # FORM (Zenodo 6695771, CC BY 4.0): phone photos of many people in one more real car. Optional: used when present.
+    form = glob.glob("/kaggle/input/**/FORM/rotated", recursive=True) + glob.glob("/kaggle/temp/**/FORM/rotated", recursive=True)
+    if form:
+        root = os.path.dirname(form[0])
+        rows = [(f"{root}/{d}/{f}", f"FORM/{d}/{f}", "form_car3", c, "form", "sparse", "high")
+                for d, c in FORM_MAP.items() for f in sorted(os.listdir(f"{root}/{d}"))]
+        parts.append(pd.DataFrame(rows, columns=parts[0].columns))
     sim = glob.glob("/kaggle/input/**/DriverActivityDataset", recursive=True)
     assert sim, "Driver Activity Dataset not attached."
     rows = []
@@ -247,6 +255,21 @@ def kept(df, cfg):
     return ~df["subject"].astype(str).isin(out).values
 
 
+def spread_cars(df, splits, held, hand, folds):
+    """Moves real cars (subjects named ala_* or form_*) so no fold holds out two of them: a model scored on one car
+    always trained on the others. A car that shares its fold moves to the next fold that has no car."""
+    is_car = lambda s: str(s).startswith(("ala_", "form_"))                                   # noqa: E731
+    for f in range(folds):
+        cars = sorted(s for s in held[f"cv{f}"] if is_car(s))
+        for car in cars[1:]:
+            g = next(k % folds for k in range(f + 1, f + folds) if not any(is_car(s) for s in held[f"cv{k % folds}"]))
+            rows = np.flatnonzero((df["subject"] == car).values)
+            splits[f"cv{f}_va"], splits[f"cv{f}_tr"] = np.setdiff1d(splits[f"cv{f}_va"], rows), np.union1d(splits[f"cv{f}_tr"], rows)
+            splits[f"cv{g}_tr"], splits[f"cv{g}_va"] = np.setdiff1d(splits[f"cv{g}_tr"], rows), np.union1d(splits[f"cv{g}_va"], rows[hand[rows]])
+            held[f"cv{f}"].remove(car)
+            held[f"cv{g}"] = sorted(held[f"cv{g}"] + [car])
+
+
 def make_splits(df, cfg):
     """Writes splits.npz (row indices per job) from this run's folds, seed and --final-without; returns the held-out
     subjects per fold."""
@@ -258,16 +281,8 @@ def make_splits(df, cfg):
         held[f"cv{f}"] = sorted(df["subject"].iloc[va].unique())
         assert not set(held[f"cv{f}"]) & set(df["subject"].iloc[tr]), "driver leak"
         splits[f"cv{f}_tr"], splits[f"cv{f}_va"] = tr, va[hand[va]]
-    if DATA == "heed":                                   # the two real cars are never held out together
-        where = {s: f for f in range(cfg["folds"]) for s in held[f"cv{f}"] if s.startswith("ala_")}
-        if len(where) == 2 and len(set(where.values())) == 1:
-            f = where["ala_car2"]
-            g = (f + 1) % cfg["folds"]
-            rows = np.flatnonzero((df["subject"] == "ala_car2").values)
-            splits[f"cv{f}_va"], splits[f"cv{f}_tr"] = np.setdiff1d(splits[f"cv{f}_va"], rows), np.union1d(splits[f"cv{f}_tr"], rows)
-            splits[f"cv{g}_tr"], splits[f"cv{g}_va"] = np.setdiff1d(splits[f"cv{g}_tr"], rows), np.union1d(splits[f"cv{g}_va"], rows[hand[rows]])
-            held[f"cv{f}"].remove("ala_car2")
-            held[f"cv{g}"] = sorted(held[f"cv{g}"] + ["ala_car2"])
+    if DATA == "heed":                                   # two real cars are never held out together
+        spread_cars(df, splits, held, hand, cfg["folds"])
     # The 2024 split: StratifiedKFold on `subject`, so every driver is on both sides. One fold shows the inflation.
     tr, va = next(StratifiedKFold(n_splits=cfg["folds"], shuffle=True, random_state=cfg["seed"]).split(df, df["subject"]))
     splits["img0_tr"], splits["img0_va"] = tr, va[hand[va]]
