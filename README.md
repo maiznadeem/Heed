@@ -240,6 +240,27 @@ of 15 and v20 on 13 of 15. Its yawning is the one place it is clearly behind v20
 card. A model that never saw NITYMED finds its night yawns only 1% of the time, so yawning on a new kind of footage
 still needs that kind of footage in training.
 
+**Whole behaviours, not only frames.** A yawn or a phone call lasts several seconds, so the question that matters
+is whether the app raises an alert during it, and how soon. Counted in real video only (the car 1 yawning clip ends
+with 21 s of single pictures from many recordings, which no model alerts on), with an alert counting if it comes
+during the behaviour or within a second after it:
+
+| | v20 (in the film) | v27two | v28two (two backbones, every new vlog) |
+|---|---|---|---|
+| Car 1 yawns alerted (frame-exact key) | 13 of 15, median 0.0 s | 7 of 15, median 1.2 s | 7 of 15, median 1.5 s |
+| Car 1 phone episodes alerted | 7 of 7 | 7 of 7 | 7 of 7 |
+| Car 1 looking-away episodes alerted (share of each under an alert) | 9 of 9 (62%) | 9 of 9 (90%) | 9 of 9 (86%) |
+| First alert after a clip starts (phone, looking away) | 1.4 s, 0.5 s | 0.5 s, 0.5 s | 0.5 s, 0.5 s |
+| Eating on six unseen vlog drivers (events alerted) | 0 of 5 | 3 of 5, median 1.5 s | 3 of 5, median 0.0 s |
+| Grooming on six unseen vlog drivers | 2 of 3, median 12 s | 2 of 3, median 3.6 s | 1 of 3, median 3.1 s |
+| Wrong distraction name, car 1 clips (frames) | 31 | 2 | 0 |
+
+A delay of 0.0 s means the alert was already up when the behaviour began. The 0.5 s is the app's minimum hold before
+it changes what it shows. Phone and looking away are caught as whole behaviours every time by all three models;
+yawning is where the newer models fall behind v20. On the vlog clips the newer models raise alerts on some frames the
+key calls attentive; checked by eye, those frames show the driver holding a burger and fries, or turned to a
+passenger behind him, so the key is wrong or unclear there rather than the model.
+
 ### 5. A correction: mirrored pictures
 
 The Ala Mahlak set stores about every other picture mirrored left to right. My first app test built clips by joining
