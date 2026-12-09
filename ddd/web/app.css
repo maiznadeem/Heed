@@ -40,11 +40,15 @@ body{font-family:var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased
 /* top-left status */
 .status{position:absolute;left:40px;top:36px;display:flex;align-items:center;gap:18px}
 .pill{height:42px;border-radius:21px;display:flex;align-items:center;gap:14px;padding:0 20px 0 16px;font-size:14px;color:var(--ink-2);white-space:nowrap}
-.pill .live{width:8px;height:8px;border-radius:50%;background:var(--cyan);box-shadow:0 0 0 3px rgba(143,223,255,.18),0 0 12px var(--cyan);transition:background .25s ease,box-shadow .25s ease}
-.pill b{font-weight:500;color:var(--ink)}
+.pill .mark{width:20px;height:20px;margin-right:-6px;fill:var(--mark);stroke:var(--mark);--mark:#7fd8ff;filter:drop-shadow(0 0 6px rgba(127,216,255,.45));transition:filter .25s ease}
+.pill .mark path{fill:none;stroke-width:9;stroke-linecap:round}
+.pill .mark circle{stroke:none}
+.pill .brand{font-weight:600;font-size:15px;letter-spacing:.01em;color:var(--ink)}
+.pill #src{color:var(--ink)}
 .pill .sep{width:1px;height:14px;background:rgba(255,255,255,.18)}
+.pill .debug:not([hidden]){display:contents}
 .pill [hidden]{display:none}
-.pill.idle .live{background:rgba(214,228,240,.45);box-shadow:0 0 0 3px rgba(214,228,240,.1)}
+.pill.idle .mark{--mark:rgba(214,228,240,.55);filter:none}
 .sim{font-size:13px;color:var(--ink-3);letter-spacing:.01em;text-shadow:0 1px 8px rgba(0,0,0,.6)}
 .sim[hidden]{display:none}
 

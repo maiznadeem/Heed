@@ -7,7 +7,9 @@
 // screenshot (syncAnimations). The drawing code is the same in both modes.
 'use strict';
 
-const RENDER = new URLSearchParams(location.search).has('render');
+const PARAMS = new URLSearchParams(location.search);
+const RENDER = PARAMS.has('render');
+const DEBUG = PARAMS.has('debug') && PARAMS.get('debug') !== '0';   // ?debug=1 shows the model name and processing rate
 
 /* ---------------- clock: real timers live, a virtual clock in render mode ---------------- */
 const clock = RENDER ? (() => {
@@ -34,14 +36,17 @@ const clock = RENDER ? (() => {
 const TONE = {ok: 'var(--safe)', phone: 'var(--phone)', idle: 'var(--idle)'};
 const WARN = ['var(--radio)', 'var(--drink)', 'var(--reach)', 'var(--hair-c)', 'var(--passenger)'];
 const tonesToColors = tones => { let w = 0; return tones.map(t => TONE[t] || WARN[w++ % WARN.length]); };
-const NOT_SURE = -1, UNSURE_COLOR = 'var(--unsure)', UNSURE_LABEL = 'Not sure';
+// State -1 is "Not sure". An alert-mode model (model JSON has alert_threshold) sits there whenever no alert is due, so
+// there it reads "Watching"; only the words differ, the recorded state is -1 either way.
+const NOT_SURE = -1, UNSURE_COLOR = 'var(--unsure)';
+const unsureLabel = model => model && model.alert_threshold != null ? 'Watching' : 'Not sure';
 const AGE_OPACITY = [1, .8, .62, .46, .32, .2];
 
 const $ = id => document.getElementById(id);
 const fmt = s => { s = Math.max(0, Math.floor(s)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
 const f2 = p => p.toFixed(2);
 
-let labels = [], shorts = [], colors = [], windowSec = 60, logMax = 6;
+let labels = [], shorts = [], colors = [], windowSec = 60, logMax = 6, UNSURE_LABEL = 'Not sure';
 const color = i => i === NOT_SURE ? UNSURE_COLOR : colors[i];
 const label = i => i === NOT_SURE ? UNSURE_LABEL : labels[i];
 const short = i => i === NOT_SURE ? UNSURE_LABEL : shorts[i];
@@ -70,19 +75,43 @@ function crossFadeFromCurrent() {
   clock.nextFrame(() => clock.nextFrame(() => { old.style.opacity = 0; }));
   clock.after(320, () => old.remove());
 }
+// Placement of a bw x bh picture on the W x H canvas -> {x, y, w, h, wide}. 16:9 or wider: cover fit (fills the frame,
+// trims the sides). Narrower (square, portrait): contained at full height and centred, so nothing of the driver is cut
+// off or blown up; the sides get a blurred backdrop (drawBackdrop).
+function placement(bw, bh, W, H) {
+  const wide = bw / bh >= 16 / 9 - 1e-3, s = wide ? Math.max(W / bw, H / bh) : H / bh;
+  const w = bw * s, h = bh * s;
+  return {x: (W - w) / 2, y: (H - h) / 2, w, h, wide};
+}
+const blurCanvas = document.createElement('canvas'); blurCanvas.width = 96; blurCanvas.height = 54;
+const blurCtx = blurCanvas.getContext('2d');
+function drawBackdrop(bmp, W, H) {   // the same frame, cover-fit, blurred and darkened: cheap (blur at 96 x 54, then upscale)
+  const s = Math.max(96 / bmp.width, 54 / bmp.height) * 1.15, w = bmp.width * s, h = bmp.height * s;
+  blurCtx.filter = 'blur(2.5px)';
+  blurCtx.drawImage(bmp, (96 - w) / 2, (54 - h) / 2, w, h);
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(blurCanvas, 0, 0, W, H);
+  ctx.fillStyle = 'rgba(5,10,16,.42)'; ctx.fillRect(0, 0, W, H);
+}
 function drawFrame(bmp) {
   if (needFade) { crossFadeFromCurrent(); needFade = false; }
-  const W = canvas.width, H = canvas.height, s = Math.max(W / bmp.width, H / bmp.height);  // cover fit
-  const w = bmp.width * s, h = bmp.height * s, x = (W - w) / 2;
-  ctx.drawImage(bmp, x, (H - h) / 2, w, h);
+  const W = canvas.width, H = canvas.height, {x, y, w, h, wide} = placement(bmp.width, bmp.height, W, H);
+  if (wide) ctx.drawImage(bmp, x, y, w, h);
+  else {   // the picture floats on its backdrop with a soft shadow, not a hard pillarbox edge
+    drawBackdrop(bmp, W, H);
+    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 48 * W / 1920;
+    ctx.drawImage(bmp, x, y, w, h);
+    ctx.restore();
+  }
   if (cropFrac) {   // quietly dim what the model does not see; a hairline marks the edge of its view
-    const a = x + cropFrac[0] * w, b = x + cropFrac[1] * w, px = W / 1920;
+    const l = Math.max(0, x), r = Math.min(W, x + w), a = x + cropFrac[0] * w, b = x + cropFrac[1] * w, px = W / 1920;
+    const top = Math.max(0, y), ht = Math.min(H, y + h) - top;
     ctx.fillStyle = 'rgba(0,0,0,.12)';
-    if (a > 0) ctx.fillRect(0, 0, a, H);
-    if (b < W) ctx.fillRect(b, 0, W - b, H);
+    if (a > l) ctx.fillRect(l, top, a - l, ht);
+    if (b < r) ctx.fillRect(b, top, r - b, ht);
     ctx.fillStyle = 'rgba(255,255,255,.14)';
-    if (a > 0) ctx.fillRect(Math.round(a), 0, px, H);
-    if (b < W) ctx.fillRect(Math.round(b) - px, 0, px, H);
+    if (a > l) ctx.fillRect(Math.round(a), top, px, ht);
+    if (b < r) ctx.fillRect(Math.round(b) - px, top, px, ht);
   }
 }
 
@@ -199,9 +228,15 @@ function applyState(s) {
   window.__ddd = {drawn: s, shownText: $('num').textContent};
 }
 
+// The header says "Heed | <file>"; a word appears only when the feed is not running. The model and the processing rate
+// are not on screen (?debug=1 shows them); they stay in the pill's tooltip.
+let modelText = '';
 function renderPill() {
-  const word = !live ? 'Disconnected' : status === 'paused' ? 'Paused' : status === 'ended' ? 'Ended' : status === 'error' ? 'Error' : fpsText;
-  $('fps').textContent = word;
+  const word = !live ? 'Disconnected' : status === 'paused' ? 'Paused' : status === 'ended' ? 'Ended' : status === 'error' ? 'Error' : '';
+  $('word').textContent = word;
+  $('word').hidden = $('wordSep').hidden = !word;
+  $('fps').textContent = fpsText;
+  $('pill').title = [modelText, fpsText && 'processing ' + fpsText].filter(Boolean).join(' · ');
   $('pill').classList.toggle('idle', !live || status !== 'running');
   $('stage').classList.toggle('stale', !live);
 }
@@ -215,9 +250,11 @@ function onHello(h) {
   const key = h.source.name + '|' + h.model.model;
   if (key !== sourceKey) { needFade = !(RENDER && sourceKey === null); sourceKey = key; }   // a film starts on the picture
   $('src').textContent = h.source.name;
-  $('model').textContent = h.model.model;
-  $('model').hidden = $('modelSep').hidden = !!h.standin;   // the stand-in note says it once
+  modelText = h.model.display_name ? `${h.model.display_name} (${h.model.model})` : h.model.model;
+  $('model').textContent = modelText;
+  $('debug').hidden = !DEBUG;
   $('standin').hidden = !h.standin;
+  UNSURE_LABEL = unsureLabel(h.model);
   const c = h.crop;
   cropFrac = c && c.cropped ? [c.rect[0] / c.source_size[0], (c.rect[0] + c.rect[2]) / c.source_size[0]] : null;
   status = h.status;

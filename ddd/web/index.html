@@ -13,7 +13,12 @@
   <div class="shade"></div>
 
   <div class="status">
-    <div class="pill glass" id="pill"><span class="live"></span><b id="src">Connecting</b><span class="sep"></span><span id="model"></span><span class="sep" id="modelSep"></span><span class="mono" id="fps"></span></div>
+    <div class="pill glass" id="pill">
+      <svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><path d="M26.5 81.5 A39 39 0 1 1 73.5 81.5"/><circle cx="50" cy="45" r="11"/></svg>
+      <b class="brand">Heed</b><span class="sep"></span><span id="src">Connecting</span>
+      <span class="sep" id="wordSep" hidden></span><span id="word" hidden></span>
+      <span class="debug" id="debug" hidden><span class="sep"></span><span id="model"></span><span class="sep"></span><span class="mono" id="fps"></span></span>
+    </div>
     <span class="sim" id="standin" hidden>Stand-in model, random weights</span>
   </div>
 

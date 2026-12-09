@@ -39,3 +39,15 @@ def test_hello_from_pre_crop_session():
     h = session_hello(s)
     assert h["crop"]["mode"] == "none" and h["crop"]["cropped"] is False and h["standin"] is False
     assert h["config"]["timeline_seconds"] == 60
+
+
+def test_hello_carries_what_the_page_keeps_off_screen():
+    # the page reads "Watching" for state -1 from model.alert_threshold, and shows the model name (display_name when
+    # present) only in its tooltip or with ?debug=1, so all of it must reach the hello unchanged
+    meta = {"model": "vit (frozen) + linear probe", "display_name": "Heed v20", "alert_threshold": 0.9,
+            "labels": ["Attentive", "On the phone"], "classes": ["attentive", "phone"]}
+    s = {"model": meta, "smoothing": {"tau": 0.6},
+         "source": {"name": "car1_phone.mp4", "kind": "file", "fps": 10, "width": 1080, "height": 1080}}
+    h = session_hello(s)
+    assert h["model"]["alert_threshold"] == 0.9 and h["model"]["display_name"] == "Heed v20"
+    assert h["model"]["model"] == meta["model"] and h["source"]["name"] == "car1_phone.mp4"
