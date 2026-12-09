@@ -152,6 +152,21 @@ of car 1, true orientation only, played at 10 a second; 4,164 frames, four class
 Raw top-1 on every frame, no threshold: 87%. When the app is not sure it says "Watching", and it says so often: it
 is built to be right when it speaks. This is one car in one direction (see [Limits](#limits)).
 
+**The threshold decides how often it speaks.** Same model, same four clips, only the alert threshold changed:
+
+| Threshold | Alerts | Alert precision | Alerts on attentive frames | Distracted frames caught | Phone | Looking away | Yawning | "Watching" |
+|---|---|---|---|---|---|---|---|---|
+| 0.60 | 2,812 | 0.97 | 81 | 88% | 100% | 89% | 73% | 10% |
+| 0.70 | 2,452 | 1.00 | none | 79% | 100% | 77% | 56% | 28% |
+| 0.80 | 1,910 | 1.00 | none | 62% | 97% | 51% | 29% | 45% |
+| 0.90 | 1,397 | 1.00 | none | 45% | 94% | 23% | 10% | 61% |
+| 0.95 | 1,016 | 1.00 | none | 33% | 85% | 5% | 1% | 76% |
+
+0.80 was fixed before these clips were scored. 0.70 looks better here, but this table is the test set, so I checked
+0.70 where it was not chosen: the other model, on car 2 and seven vlog drivers it never saw (14,081 frames, 4,525 of
+them attentive), raised 327 alerts, all on distracted frames, and none on an attentive frame. That shows the alerts stay
+correct at 0.70, not that the 79% carries over, so the demo and every headline figure here stay at 0.80.
+
 ### 5. A correction: mirrored pictures
 
 The Ala Mahlak set stores about every other picture mirrored left to right. My first app test built clips by joining
@@ -163,9 +178,8 @@ number (even is true, odd is mirrored). Car 2 is the same except its yawning fol
 I withdrew every app-level number from those clips and measured again on true-orientation pictures only; section 4
 shows the new figures. At threshold 0.8 the overall result held: every alert was right, and the share of distracted
 frames caught did not change. Looking away is now caught less often than the mirrored clips suggested; phone,
-yawning and attentive moved by a few points. The other app tests (a 0.9 threshold run, a table of how
-much it calls at each threshold) have not been re-run, so they are gone
-from this page; the second-car test is re-run under Limits and the two-backbone test in section 3.
+yawning and attentive moved by a few points. The other app tests are re-run as well: the threshold table is in
+section 4, the second car under Limits and the two-backbone model in section 3.
 The cross-validation figures in sections 2 and 3 stand: the mirrors never cross between training and
 test. The demo media at the top come from the new true-orientation clips.
 
