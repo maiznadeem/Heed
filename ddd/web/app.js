@@ -218,10 +218,11 @@ function applyState(s) {
   }
   $('since').textContent = fmt(s.since_t);
   // The big number is the shown class's own probability, the same value as its row in the list. (shown_conf, the
-  // share that set the state in alert mode, stays in the record.) While watching it is the top class's probability.
-  const big = s.probs[i === NOT_SURE ? s.top : i];
-  $('num').textContent = f2(big);
-  $('fill').style.width = (big * 100) + '%';
+  // share that set the state in alert mode, stays in the record.)
+  // While watching (not sure yet) no number is shown: a confident-looking value under "Watching" reads as a contradiction.
+  const big = i === NOT_SURE ? null : s.probs[i];
+  $('num').textContent = big === null ? '–' : f2(big);
+  $('fill').style.width = (big === null ? 0 : big * 100) + '%';
   stackEls().forEach((el, k) => {
     el.querySelector('i').style.width = Math.max(.5, s.probs[k] * 100) + '%';
     el.querySelector('.p').textContent = f2(s.probs[k]);

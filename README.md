@@ -202,6 +202,27 @@ v20 on 31 of its 252 alert frames, v22 on 76 of 208. Holding a name for half a s
 fixed before these clips were scored; `name_hold`, off by default) did not help: the model reads those stretches as
 looking away for seconds at a time, so this needs more yawning footage, not smoothing.
 
+**More people and two image models (v27two).** I added 205 more Creative Commons driving vlogs from 196 new channels
+(labelled by hand), the NITYMED night-time yawning set (126 videos, 21 drivers, held out as one group because its
+files do not say who is who), and joined CLIP ViT-L/14 to CLIP ViT-B/16 (both frozen). Per frame, every group held
+out in turn:
+
+| Held out | v22 (CLIP-B) | v27two (CLIP-B + CLIP-L, all new data) |
+|---|---|---|
+| Car 1 | 84.2% | 84.4% |
+| Car 2 | 67.7% | 85.3% |
+| Car 3 (FORM) | 51.1% | 52.9% |
+| Simulator | 57.7% | 64.0% |
+| Vlog drivers in the earlier set: eating recall / precision | 0.05 / 0.69 | 0.34 / 0.49 |
+| Vlog drivers in the earlier set: grooming | 0.11 / 0.55 | 0.29 / 0.88 |
+| All earlier groups | 78.1% | 80.3% |
+
+Through the app on the four car 1 clips (car 1 unseen), threshold 0.8: 2,052 alerts, all correct, none on the 1,072
+attentive frames, 66% of distracted frames caught (v20 62%, v22 75%); phone 100%, looking away 74%, yawning 14%. A
+wrong distraction name appears on 2 alert frames (v20 31, v22 88). It runs at about 19 frames a second on the graphics
+card. A model that never saw NITYMED finds its night yawns only 1% of the time, so yawning on a new kind of footage
+still needs that kind of footage in training.
+
 ### 5. A correction: mirrored pictures
 
 The Ala Mahlak set stores about every other picture mirrored left to right. My first app test built clips by joining
@@ -358,7 +379,8 @@ No frames, photos or model weights from any of these sources are in this repo, e
 | [Driver Activity Dataset](https://www.kaggle.com/datasets/guanhualee/driver-activity-dataset) (guanhualee, Kaggle) | A driving-simulator rig, 15 people; camera o02, the front view | CC BY-SA 4.0 | Training, reported separately as "simulator" |
 | [FORM: A Dataset for Driver Monitoring System](https://zenodo.org/records/6695771) (Zenodo) | Phone photos from the dash of one car, at least 15 people, mostly at night. Forward 390, looking away 390, phone 780 | CC BY 4.0 | Training from notebook version 22, as a third car |
 | [DrivFace](https://archive.ics.uci.edu/dataset/378/drivface) (UCI) | 606 frames of 4 drivers in a moving car | CC BY 4.0 | Testing only |
-| Creative Commons driving vlogs from YouTube | 73 vlogs, 64 drivers, labelled by hand | CC BY | Training; frames kept in a private Kaggle dataset |
+| Creative Commons driving vlogs from YouTube | 73 vlogs, 64 drivers, labelled by hand; 205 more from 196 new channels added for v27two | CC BY | Training; frames kept privately, never published |
+| [NITYMED](https://datasets.esdalab.ece.uop.gr/) (University of the Peloponnese) | 126 night-time videos, 21 drivers yawning and nodding, dash camera | Creative Commons Attribution; cite the papers; "Videos can be used for research" | Training and testing for v27two only; no frame of it is shown here |
 | State Farm Distracted Driver Detection (Kaggle competition) | Competition photos, 26 drivers | Competition rules | Building and checking the trainer only. Not in Heed's model, not in this repo |
 
 Left out after looking at the images: "Multi-Class Driver Behavior" and "Revitsone 5-class" (they are the competition
@@ -402,6 +424,10 @@ larger multi-car sets are released for research use under agreements I have not 
   inside Heed's interface with the model's output drawn around them, scaled down, and cut to a short loop.
 - **Training data:** the Ala Mahlak set (CC BY 4.0), FORM (Zenodo record 6695771, CC BY 4.0), the Driver Activity Dataset by guanhualee
   ([CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), and the creators of 73 Creative Commons driving vlogs.
+- **NITYMED** is cited as its authors ask: N. Petrellis et al., "Challenges Towards Hardware Acceleration of the
+  Deformable Shape Tracking Application", IEEE VLSI-SoC 2021; "Software Acceleration of the Deformable Shape Tracking
+  Application", ACM SPRA 2021; "High Speed Implementation of the Deformable Shape Tracking Face Alignment Algorithm",
+  Euromicro DSD 2021, pp. 174-177.
 - **Backbones:** CLIP by OpenAI and DINOv2 by Meta, loaded through [timm](https://github.com/huggingface/pytorch-image-models).
 - **Software:** ONNX Runtime, FastAPI, Uvicorn, OpenCV, NumPy, Pillow, PyTorch, ffmpeg, Chrome.
 
