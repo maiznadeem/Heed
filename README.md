@@ -332,5 +332,5 @@ larger multi-car sets are released for research use under agreements I have not 
 
 ## Licence
 
-TODO (owner): choose a licence for the code before publishing. Until one is added, no licence is granted.
+The code is published for reading. No licence is granted yet; I will add one. Until then, all rights are reserved.
 The datasets and demo footage keep their own licences, listed above.
