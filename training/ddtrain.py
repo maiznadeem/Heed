@@ -189,7 +189,9 @@ def heed_frames(cfg):
     hits = glob.glob("/kaggle/input/**/labels.csv", recursive=True)
     assert hits, "Vlog frames not attached (heed-vlog-frames)."
     v = pd.read_csv(hits[0])
-    v["classname"] = v["label"].map(VLOG_MAP)
+    if "subject_is_driver" in v:                           # a passenger or bystander in view is not the driver
+        v = v[v["subject_is_driver"].astype(str).str.strip().str.lower() != "no"].reset_index(drop=True)
+    v["classname"] = v["label"].map(VLOG_MAP)               # NITYMED (night yawning, research use) is one channel
     ov = glob.glob(OUT + "/overrides.csv")                 # the blind second look at the labels that mattered most
     if ov:
         o = pd.read_csv(ov[0], dtype={"video": str}).rename(columns={"label": "new", "sure": "new_sure"})
