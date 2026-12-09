@@ -122,7 +122,7 @@ matches Kaggle (75.6%).
   10,700 alerts, precision 0.9956, recall 0.398. With the +-5 frame vote, at 0.9: precision 0.9933, recall 0.512.
 - The two-backbone model also ran on Kaggle (notebook version 21): 83.6% over all held-out groups, matching the
   bench. Exported as one model it runs at 19 frames a second on the graphics card. Through the app on the
-  true-orientation car 1 clips at threshold 0.8 it raised 1,457 alerts, all correct, and caught 47% of the distracted
+  true-orientation car 1 clips at threshold 0.8 it raised 1,457 alerts, all on frames the dataset labels as distracted, and caught 47% of the distracted
   frames, against 1,910 alerts and 62% for the single head: slightly better on the phone (99% against 97%), worse on
   looking away (30% against 51%) and yawning (2% against 25%). So I did not ship it.
 - The app runs the single CLIP-B head with l2 1e-2. The vote is on the bench only.
@@ -132,7 +132,7 @@ matches Kaggle (75.6%).
 This is the test that matters most to me: the real app, end to end, with smoothing and the hold, on a car the model
 did not see.
 
-<p align="center"><img src="docs/media/chart-alerts.svg" width="800" alt="Bar chart: car 1 unseen, threshold 0.8: alert precision 1.00, alert recall 0.62; shown as a distraction: phone 0.97, looking away 0.51, yawning 0.29; no alert on any attentive frame"></p>
+<p align="center"><img src="docs/media/chart-alerts.svg" width="800" alt="Bar chart: car 1 unseen, threshold 0.8: alert precision 1.00 against the dataset folder labels, alert recall 0.62; shown as a distraction: phone 0.97, looking away 0.51, yawning 0.29; no alert on any attentive frame"></p>
 
 **Car 1 unseen** (model v20, trained without car 1 and six vlog drivers; alert threshold 0.8; every sixth picture
 of car 1, true orientation only, played at 10 a second; 4,164 frames, four classes):
@@ -148,6 +148,16 @@ of car 1, true orientation only, played at 10 a second; 4,164 frames, four class
 | Yawning, shown | 0.25 / 1.00 (0.29 shown as any distraction) |
 | Attentive, shown | 0.35 / 0.98 |
 | Frames left as "Watching" | 45% |
+
+**Which key these figures use.** Every precision figure for the car 1, car 2 and FORM clips in this README is
+scored against the datasets' own folder labels, which name a whole picture sequence ("Yawning", "Using Phone", ...).
+I later checked all 868 frames of the car 1 yawning clip one by one: 644 show a real yawn and 224 show the driver
+smiling, talking or with a closed mouth. Against that frame-exact key, 69 of v20's 252 alert frames in the yawning clip
+fall on a frame where the yawn has just ended, all of them within one second after a real yawn (the alert stays up
+while the smoothing and the hold catch up). So the accurate wording is: **every alert came during a real distraction
+or within a second after it**; none fell on the 1,072 attentive frames. The phone, looking-away and attentive clips are
+single sustained behaviours and were not frame-checked. Against the frame-exact key, v20 shows a real yawn as a
+distraction on 28% of yawning frames (183 of 644).
 
 Raw top-1 on every frame, no threshold: 87%. When the app is not sure it says "Watching", and it says so often: it
 is built to be right when it speaks. This is one car in one direction (see [Limits](#limits)).
@@ -217,9 +227,12 @@ out in turn:
 | Vlog drivers in the earlier set: grooming | 0.11 / 0.55 | 0.29 / 0.88 |
 | All earlier groups | 78.1% | 80.3% |
 
-Through the app on the four car 1 clips (car 1 unseen), threshold 0.8: 2,052 alerts, all correct, none on the 1,072
+Through the app on the four car 1 clips (car 1 unseen), threshold 0.8: 2,052 alerts, all on frames the dataset labels
+as distracted, none on the 1,072
 attentive frames, 66% of distracted frames caught (v20 62%, v22 75%); phone 100%, looking away 74%, yawning 14%. A
-wrong distraction name appears on 2 alert frames (v20 31, v22 88). It runs at about 19 frames a second on the graphics
+wrong distraction name appears on 2 alert frames (v20 31, v22 88). Against the frame-exact yawn key, v27two shows a real yawn as a
+distraction on 13% of yawning frames (85 of 644; v20 28%), and 36 of its 121 yawn-clip alert frames are in the second
+after a yawn ended. Its yawning is the one place it is clearly behind v20. It runs at about 19 frames a second on the graphics
 card. A model that never saw NITYMED finds its night yawns only 1% of the time, so yawning on a new kind of footage
 still needs that kind of footage in training.
 
@@ -232,7 +245,8 @@ car 1 folders, every consecutive pair is closer when one picture is flipped, and
 number (even is true, odd is mirrored). Car 2 is the same except its yawning folder.
 
 I withdrew every app-level number from those clips and measured again on true-orientation pictures only; section 4
-shows the new figures. At threshold 0.8 the overall result held: every alert was right, and the share of distracted
+shows the new figures. At threshold 0.8 the overall result held: every alert fell on a frame the dataset labels as
+distracted, and the share of distracted
 frames caught did not change. Looking away is now caught less often than the mirrored clips suggested; phone,
 yawning and attentive moved by a few points. The other app tests are re-run as well: the threshold table is in
 section 4, the second car under Limits and the two-backbone model in section 3.
