@@ -60,6 +60,7 @@ class SmoothingConfig:
     tau: float = 0.6            # seconds, time constant of the EMA over probabilities
     min_hold: float = 0.5       # seconds a new state must persist before it is shown
     unsure_below: float = 0.40  # top smoothed probability under this = "Not sure"
+    name_hold: float = 0.0      # alert mode: seconds another class of the shown group must lead before the name changes
 
     def to_dict(self):
         return asdict(self)

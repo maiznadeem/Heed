@@ -193,7 +193,14 @@ app on the same four car 1 clips and at the same 0.8:
 
 One more car in training moved looking away from 51% to 90% on a car neither model saw. (v22 also carries the
 trainer's small label fixes, so the gain is not from the new car alone, and this is one test car.) Yawning did not
-improve (FORM has none), and eating and grooming are untouched. The demo at the top still shows v20.
+improve (FORM has none), and eating and grooming are untouched.
+
+**Which model the demo and the film show: v20.** v22 catches more, but in its yawning clip the label reads "Looking
+away" on the yawning driver for two short stretches (an alert, with the wrong name). v20 never shows a wrong name in
+the 20 seconds shown, so it stays on screen until v22 does the same. Over the whole yawning clip both models do it:
+v20 on 31 of its 252 alert frames, v22 on 76 of 208. Holding a name for half a second before it may change (a rule
+fixed before these clips were scored; `name_hold`, off by default) did not help: the model reads those stretches as
+looking away for seconds at a time, so this needs more yawning footage, not smoothing.
 
 ### 5. A correction: mirrored pictures
 

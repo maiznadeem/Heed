@@ -196,3 +196,22 @@ def test_event_carries_the_shown_class_probability_for_the_page():
     rs, _ = feed(sm, 0, 1.0, np.array([0.3, 0.3, 0.2, 0.1, 0.1, 0, 0]))
     assert all(r.event is None or r.event["p"] == pytest.approx(r.probs.max()) for r in rs if r.shown == -1)
 
+
+def test_name_hold_delays_a_name_change_inside_the_distracted_group():
+    """With name_hold, another distraction must lead for that long before the shown name changes; the alert stays."""
+    phone, eat = np.array([0.01, 0.60, 0.30, 0, 0, 0, 0.09]), np.array([0.01, 0.30, 0.60, 0, 0, 0, 0.09])
+    sm = Smoother(SmoothingConfig(tau=1e-6, min_hold=0.5, unsure_below=0.4, name_hold=1.0), TONES7, 0.8)
+    rs, t = feed(sm, 0, 1.0, phone)
+    assert rs[-1].shown == 1
+    rs, t = feed(sm, t, 0.6, eat)                        # leads for under a second: the name stays
+    assert all(r.shown == 1 for r in rs)
+    rs, t = feed(sm, t, 0.2, phone)                      # the lead is broken, so the clock starts again
+    rs, t = feed(sm, t, 0.8, eat)
+    assert all(r.shown == 1 for r in rs)
+    rs, t = feed(sm, t, 0.5, eat)
+    assert rs[-1].shown == 2 and sum(r.event is not None for r in rs) == 1
+    sm0 = Smoother(SmoothingConfig(tau=1e-6, min_hold=0.5, unsure_below=0.4), TONES7, 0.8)   # default: at once
+    rs, t = feed(sm0, 0, 1.0, phone)
+    rs, t = feed(sm0, t, 0.3, eat)
+    assert rs[-1].shown == 2
+

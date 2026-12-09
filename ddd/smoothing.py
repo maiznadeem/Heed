@@ -9,7 +9,8 @@
 - High-precision alert mode (the model JSON has `alert_threshold`): the candidate comes from `alert_state` over the
   smoothed probabilities instead of the top class. The hold times its group (distracted, ok, idle, not sure), so two
   distracted classes trading places still show as distracted; once a group is shown, its most probable class is shown
-  and may switch within the group at once (each switch is an event). The shown confidence is the share that set the
+  and switches within the group after the new class has led for `name_hold` seconds (0 = at once; each switch is an
+  event). The shown confidence is the share that set the
   state: the distracted share for a distracted state, 1 minus it for ok.
 """
 import math
@@ -92,6 +93,8 @@ class Smoother:
     since_t: float | None = None
     candidate: int | None = None
     candidate_since: float | None = None
+    name: int | None = None                 # the class leading inside the shown group, and since when (name_hold)
+    name_since: float | None = None
 
     def update(self, t: float, raw: np.ndarray) -> SmoothResult:
         raw = np.asarray(raw, dtype=np.float64)
@@ -113,8 +116,13 @@ class Smoother:
         if key != self.candidate:
             self.candidate, self.candidate_since = key, t
 
+        if cand != self.name:
+            self.name, self.name_since = cand, t
+
         event = None
-        if cand != self.shown and (key == self._key(self.shown) or t - self.candidate_since >= self.cfg.min_hold - 1e-9):
+        same_group = key == self._key(self.shown)
+        if cand != self.shown and (t - self.name_since >= self.cfg.name_hold - 1e-9 if same_group
+                                   else t - self.candidate_since >= self.cfg.min_hold - 1e-9):
             self.shown, self.since_t = cand, t
             # "conf" is what set the state; "p" is the shown class's own probability, the number the page prints
             event = {"t": t, "class": cand, "conf": self._conf(top, p_dis),
