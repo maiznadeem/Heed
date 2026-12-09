@@ -163,8 +163,8 @@ is built to be right when it speaks. This is one car in one direction (see [Limi
 | 0.95 | 1,016 | 1.00 | none | 33% | 85% | 5% | 1% | 76% |
 
 0.80 was fixed before these clips were scored. 0.70 looks better here, but this table is the test set, so I checked
-0.70 where it was not chosen: the other model, on car 2 and seven vlog drivers it never saw (14,081 frames, 4,525 of
-them attentive), raised 327 alerts, all on distracted frames, and none on an attentive frame. That shows the alerts stay
+0.70 where it was not chosen: the other model, on car 2 and seven vlog drivers it never saw (7,900 scored frames,
+3,803 of them attentive), raised 235 alerts, all on distracted frames, and none on an attentive frame. That shows the alerts stay
 correct at 0.70, not that the 79% carries over, so the demo and every headline figure here stay at 0.80.
 
 ### 5. A correction: mirrored pictures
@@ -334,11 +334,12 @@ larger multi-car sets are released for research use under agreements I have not 
 - **Eating and grooming on unseen drivers do not work yet.** On vlog drivers left out of training (notebook version
   15): eating or drinking recall 0.04 / precision 0.31 (338 frames), grooming 0.07 / 0.31 (297 frames), phone in the
   vlogs 0.09 / 0.09 (90 frames).
-- **Weak on the second car and on vlog drivers in the app.** Re-run on true-orientation car 2 pictures plus seven
-  vlog drivers, none of them in training (14,081 frames, threshold 0.8): 252 alerts, all on distracted frames, and
-  none on 4,525 attentive frames, but only 3% of the 9,556 distracted frames raised an alert. Phone on car 2 was
-  shown 63% of the time and never wrongly. Looking away on car 2, and eating and grooming on the vlog drivers, were
-  almost all shown as attentive.
+- **Weak on the second car and on vlog drivers in the app.** Model trained without car 2 and seven vlog drivers, run
+  on true-orientation car 2 pictures and one-minute clips of those drivers, threshold 0.8. The vlog clips carry a
+  hand label every 5 or 10 seconds, corrected by the blind second look; only the frames around a label are scored
+  (7,900 frames). 177 alerts, all on distracted frames, none on 3,803 attentive frames, but only 4% of the 4,097
+  distracted frames raised an alert. Phone on car 2 was shown 63% of the time and never wrongly. Looking away on
+  car 2, and eating and grooming on the vlog drivers, never raised an alert: almost all were shown as attentive.
 - **The small car's score is unstable.** Car 2 held out moved from 48.8% (version 13) to 73.7% (version 15) with the
   same model family and different fold partners and labels.
 - **The real-car skill comes from the other car.** When both cars were held out together, accuracy on them was 25.4%.
