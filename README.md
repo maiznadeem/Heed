@@ -407,5 +407,13 @@ larger multi-car sets are released for research use under agreements I have not 
 
 ## Licence
 
-The code is published for reading. No licence is granted yet; I will add one. Until then, all rights are reserved.
-The datasets and demo footage keep their own licences, listed above.
+The code (`ddd/`, `training/`, `tools/`, `tests/`) and the charts and diagrams in `docs/media/` (the `.svg` files) are
+under the [MIT licence](LICENSE).
+
+MIT does not cover the rest:
+- **Demo footage** in `docs/media/` (the GIF and the stills) shows frames from the Ala Mahlak Driver Monitoring
+  Dataset and stays under its [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) licence, with the credit above.
+- **Datasets** are not in this repository. Each keeps its own licence and terms (see [Data and licences](#data-and-licences));
+  getting them is up to you, under those terms.
+- **Trained models (weights)** are not in this repository and are not licensed.
+- **The Heed name and logo** in `brand/` are not licensed for reuse.

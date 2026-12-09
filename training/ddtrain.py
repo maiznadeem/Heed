@@ -46,7 +46,7 @@ if DATA == "heed":    # every clean front-view source together: vlogs + Ala Mahl
     LABELS = ["Attentive", "On the phone", "Eating or drinking", "Hair and makeup", "Looking away", "Yawning",
               "No driver in view"]
     VLOG_MAP = dict(c0="attentive", cam="attentive", c1="phone", c2="phone", c3="phone", c4="phone", c6="eat_drink",
-                    c8="groom", c9="away", c7="away", none="no_driver")
+                    c8="groom", c9="away", c7="away", c10="away", c11="yawn", none="no_driver")
     ALA_MAP = {"Safe Driving": "attentive", "Using Phone": "phone", "Looking Away": "away", "Yawning": "yawn"}
     FORM_MAP = {"forward": "attentive", "rotated": "away", "on_phonecall": "phone", "mobile_usage": "phone"}
     # Driver Activity Dataset actions (camera o02 faces the driver). a04 checking mirrors and a10 nodding are left out.
