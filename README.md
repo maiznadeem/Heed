@@ -83,8 +83,9 @@ and a driving-simulator dataset (see [Data and licences](#data-and-licences)). F
 real car is one group, so a whole car is always unseen when it is tested.
 
 Why a frozen backbone: in the leak-free run (notebook version 12, 65,862 frames, 81 groups), a fine-tuned ResNet-18
-learned the car. On the unseen car it scored 31.0% and found the phone with recall 0.24 / precision 0.62. CLIP
-ViT-B/16 frozen with one trained layer scored 79.8% there, phone 0.93 / 0.97. The frozen features carry over.
+learned the car. Over the two real cars, each tested while unseen, it scored 31.0% and found the phone with recall
+0.24 / precision 0.62. CLIP ViT-B/16 frozen with one trained layer scored 79.8% on the same test, phone 0.93 / 0.97.
+That figure pools a large car and a small one; per car it is in the table below. The frozen features carry over.
 
 CLIP ViT-B/16 frozen + linear head, corrected labels, notebook version 15 (64,162 frames, 81 groups, 5 folds):
 
@@ -317,7 +318,6 @@ larger multi-car sets are released for research use under agreements I have not 
 - **Labels are approximate.** Vlog labels come from small contact-sheet frames. A blind second look at 1,615 of them
   agreed with the first label on 49.2%. The corrections are applied from notebook version 15 on.
 - **Not tested with a live camera.** Camera input is implemented but I have only run recorded video.
-- Two paths are still set for my machine (`ddd/render.py`, `ddd/config.py`); see [Run it](#run-it).
 
 ## Credits
 
