@@ -531,6 +531,17 @@ class Features(nn.Module):
         return torch.cat([t[:, 0], t[:, self.net.num_prefix_tokens:].mean(1)], 1)
 
 
+class Concat(nn.Module):
+    """Several frozen backbones on the same frames (a "clip+clipl" key): each one normalises the 0..255 input with
+    its own mean and std, its features are scaled to unit length, then they are put side by side in key order."""
+    def __init__(self, parts):
+        super().__init__()
+        self.parts = nn.ModuleList(parts)
+
+    def forward(self, x):
+        return torch.cat([F.normalize(p(x), dim=1) for p in self.parts], 1)
+
+
 class ProbeDeploy(nn.Module):
     def __init__(self, feats, w, b):
         super().__init__()
@@ -584,15 +595,26 @@ def fit_probe(f, y, l2=1e-3):
 
 
 def probe(key, df, held, cfg, t0, runs):
-    spec, dev, y = PROBE[key], torch.device("cuda:0"), torch.from_numpy(df["y"].values).cuda()
-    started = time.time()
-    feats = Features(spec["timm"], spec["size"]).to(dev).eval()
-    t = time.time()
-    f = extract(feats, 224 if REAL else 240, spec["size"], dev)
-    torch.cuda.synchronize()
-    extract_s = time.time() - t
+    specs = [PROBE[n] for n in key.split("+")]           # "clip+clipl": several backbones, features side by side
+    dev, y, size, tag = torch.device("cuda:0"), torch.from_numpy(df["y"].values).cuda(), specs[0]["size"], key.replace("+", "_")
+    assert all(s["size"] == size for s in specs), "backbones joined by + must share one input size (one ONNX input)"
+    started, fs, nets, extract_s = time.time(), [], [], 0.0
+    for spec in specs:              # one backbone on the GPUs at a time: its features stay, its weights go to the CPU
+        feats = Features(spec["timm"], size).to(dev).eval()
+        t = time.time()
+        fs.append(extract(feats, 224 if REAL else 240, size, dev))
+        torch.cuda.synchronize()
+        extract_s += time.time() - t
+        if cfg["final"]:
+            nets.append(feats.cpu())                     # the export needs them; extract()'s copies are gone already
+        del feats
+        torch.cuda.empty_cache()
+    # one backbone: its raw features, exactly as before (earlier numbers stay reproducible); several: each one
+    # scaled to unit length first, so no backbone outweighs another by the size of its numbers
+    f = fs[0] if len(fs) == 1 else torch.cat([F.normalize(x, dim=1) for x in fs], 1)
+    del fs
     if cfg.get("save_features"):                         # for experiments off the GPU: features, frame table, folds
-        np.save(f"{OUT}/feat_{key}.npy", f.half().cpu().numpy())
+        np.save(f"{OUT}/feat_{tag}.npy", f.half().cpu().numpy())
         df.drop(columns=["path"]).to_csv(f"{OUT}/frames.csv", index=False)
         shutil.copy(SHM + "/splits.npz", f"{OUT}/splits.npz")
     splits, oof, folds = np.load(SHM + "/splits.npz"), np.zeros((len(df), NC), np.float32), []
@@ -610,7 +632,7 @@ def probe(key, df, held, cfg, t0, runs):
     sc = np.zeros(len(df), bool)
     for k in range(cfg["folds"]):
         sc[splits[f"cv{k}_va"]] = True                     # every frame, or only the hand-labelled ones (real video)
-    R = dict(backbone=spec, kind="frozen backbone + linear probe", folds=folds,
+    R = dict(backbone=specs[0] if len(specs) == 1 else specs, kind="frozen backbone + linear probe", folds=folds,
              temperature=round(temperature(oof[sc], yn[sc]), 4),
              held_out_drivers_pooled=report(oof[sc], yn[sc]), feature_dim=int(f.shape[1]),
              time=dict(decode_seconds=runs["prepare"]["seconds"], extract_seconds=round(extract_s, 1),
@@ -630,7 +652,7 @@ def probe(key, df, held, cfg, t0, runs):
     o["scored"] = sc
     for i, c in enumerate(CLASSES):
         o["logit_" + c] = oof[:, i]
-    o.to_csv(f"{OUT}/oof_{key}.csv", index=False)
+    o.to_csv(f"{OUT}/oof_{tag}.csv", index=False)
     if cfg["final"]:
         need_onnx()
         import timm
@@ -638,24 +660,27 @@ def probe(key, df, held, cfg, t0, runs):
         w, b = fit_probe(f[keep], y[keep], cfg.get("l2", 1e-3))               # the shipped head
         R["final_trained_without"] = cfg.get("final_without")
         timm.layers.set_fused_attn(False)                                    # plain attention exports cleanly
-        clean = Features(spec["timm"], spec["size"], pretrained=False)
-        clean.load_state_dict(feats.state_dict())
+        clean = [Features(s["timm"], size, pretrained=False) for s in specs]
+        for c in clean:
+            c.load_state_dict(nets.pop(0).state_dict())                      # each original is freed as it is copied
+        body = clean[0] if len(clean) == 1 else Concat(clean)
         R["final"] = dict(trained_on="all drivers, same recipe, no check possible",
-                          onnx=export_module(ProbeDeploy(clean, w.cpu(), b.cpu()).eval(), spec["size"], f"driver_{key}",
+                          onnx=export_module(ProbeDeploy(body, w.cpu(), b.cpu()).eval(), size, f"driver_{tag}",
                                              check_rows(df)))
         timm.layers.set_fused_attn(True)
-        json.dump(dict(model=spec["timm"] + " (frozen) + linear probe", file=f"driver_{key}.onnx", input_name="frames",
-                       output_name="logits", input="float32 NCHW RGB 0..255, frame squashed to size x size (bilinear)",
-                       size=spec["size"], classes=CLASSES, labels=LABELS, temperature=R["temperature"],
+        json.dump(dict(model=" + ".join(s["timm"] for s in specs) + " (frozen) + linear probe", file=f"driver_{tag}.onnx",
+                       input_name="frames", output_name="logits",
+                       input="float32 NCHW RGB 0..255, frame squashed to size x size (bilinear)",
+                       size=size, classes=CLASSES, labels=LABELS, temperature=R["temperature"],
                        trained_without=cfg.get("final_without"), probe_l2=cfg.get("l2", 1e-3),
                        **({"alert_threshold": cfg["alert"]} if cfg.get("alert") else {}),
                        held_out_driver_accuracy=R["held_out_drivers_pooled"]["accuracy"]),
-                  open(f"{OUT}/driver_{key}.json", "w"), indent=1)
+                  open(f"{OUT}/driver_{tag}.json", "w"), indent=1)
     hd = R["held_out_drivers_pooled"]
     print(f"PROBE {key}: held-out accuracy {hd['accuracy']} macro-F1 {hd['macro_f1']} log loss {hd['log_loss']} | "
           f"extract {extract_s:.1f}s ({len(df) / extract_s:.0f} img/s), probes {fit_s:.1f}s, cross-validation "
           f"{cv_seconds:.1f}s = {R['time']['times_faster_than_2024']}x | {R.get('final', {}).get('onnx')}", flush=True)
-    del feats, f
+    del f
     torch.cuda.empty_cache()
     return R
 
@@ -792,6 +817,10 @@ def export_module(dep, size, name, check):
     import onnxruntime as ort
     from PIL import Image
     path = f"{OUT}/{name}.onnx"
+    # Over protobuf's 2 GB limit the exporter moves the weights into separate files beside the model, which the
+    # hash below and the app would miss: stop instead. clip+clipl is about 1.6 GB, one file.
+    gb = sum(t.numel() * t.element_size() for t in dep.state_dict().values()) / 1e9
+    assert gb < 1.95, f"{gb:.2f} GB of weights: over ONNX's 2 GB single-file limit"
     kw = dict(input_names=["frames"], output_names=["logits"], opset_version=17,
               dynamic_axes={"frames": {0: "batch"}, "logits": {0: "batch"}})
     try:
@@ -894,7 +923,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", default="b0", help="one model key from ARCH")
     ap.add_argument("--race", default="", help="several keys: train one held-out fold of each and compare")
-    ap.add_argument("--probe", default="", help="keys from PROBE: frozen backbone + linear probe, all folds")
+    ap.add_argument("--probe", default="", help="keys from PROBE: frozen backbone + linear probe, all folds; "
+                    "clip+clipl = several backbones' unit-length features side by side, one probe and one ONNX")
     ap.add_argument("--language", action="store_true", help="CLIP with a head written by class descriptions, blended")
     ap.add_argument("--data", default="statefarm", help="write it as --data=vlogs for the vlog frames")
     ap.add_argument("--final-without", default=None, help="subjects to leave out of the shipped model, separated by ;")
@@ -952,6 +982,8 @@ def main():
         json.dump(runs, open(f"{OUT}/runs_language.json", "w"), indent=1)
         return print("DONE in", round((time.time() - t0) / 60, 2), "min")
     if a.probe:
+        bad = [n for k in a.probe.split(",") for n in k.split("+") if n not in PROBE]
+        assert not bad, f"not in PROBE: {bad}"           # before the decode, not after it
         runs = dict(cfg=cfg, started=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), torch=torch.__version__,
                     gpus=[torch.cuda.get_device_name(i) for i in range(gpus)], models={})
         df, held, runs["prepare"] = prepare(cfg, 224 if REAL else 240)
