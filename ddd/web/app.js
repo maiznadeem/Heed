@@ -249,7 +249,8 @@ function onHello(h) {
   labels = h.labels; shorts = h.short; colors = tonesToColors(h.tones); windowSec = h.config.timeline_seconds; logMax = h.config.log_events;
   const key = h.source.name + '|' + h.model.model;
   if (key !== sourceKey) { needFade = !(RENDER && sourceKey === null); sourceKey = key; }   // a film starts on the picture
-  $('src').textContent = h.source.name;
+  // ?label=Live (or any word) shows that word in place of the source file name, for film recordings
+  $('src').textContent = new URLSearchParams(location.search).get('label') || h.source.name;
   modelText = h.model.display_name ? `${h.model.display_name} (${h.model.model})` : h.model.model;
   $('model').textContent = modelText;
   $('debug').hidden = !DEBUG;
