@@ -103,7 +103,7 @@ class Model:
         so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         so.add_session_config_entry("session.intra_op.allow_spinning", "0")   # idle threads sleep instead of spinning
         so.add_session_config_entry("session.inter_op.allow_spinning", "0")
-        self.session = ort.InferenceSession(str(self.onnx_path), sess_options=so, providers=config.PROVIDERS)
+        self.session = ort.InferenceSession(str(self.onnx_path), sess_options=so, providers=config.providers())
         self.input_name = self.meta.get("input_name") or self.session.get_inputs()[0].name
         self.output_name = self.meta.get("output_name") or self.session.get_outputs()[0].name
         self.ort_version = ort.__version__
