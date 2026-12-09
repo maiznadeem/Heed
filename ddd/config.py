@@ -5,7 +5,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 WEB = Path(__file__).resolve().parent / "web"
-DEFAULT_OUT = Path("G:/Claude/workspace/distracted-driver/scratch/detector/sessions")
+# Sessions go to ./sessions in the repo unless DDD_OUT names another folder (or --out is given).
+DEFAULT_OUT = Path(os.environ.get("DDD_OUT") or REPO / "sessions")
 DEFAULT_PORT = 4873
 
 # ONNX Runtime execution providers, in order of preference. Add "DmlExecutionProvider" here later for DirectML.

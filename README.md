@@ -231,9 +231,8 @@ seconds). No model runs: the picture comes from the source video, the numbers fr
 uv run python -m ddd.render --session sessions/<session folder> --out film.mp4 --fps 60 --start 20 --end 32
 ```
 
-The renderer needs Google Chrome and ffmpeg on the PATH. It currently looks for Chrome at the default Windows path
-and keeps its temporary Chrome profile in a folder set at the top of `ddd/render.py` (`CHROME`, `SCRATCH`); change
-those two lines for your machine.
+The renderer needs Google Chrome and ffmpeg. It finds Chrome on the PATH or at the default Windows location; set
+`DDD_CHROME` to point it elsewhere. Sessions are written to `./sessions` unless `DDD_OUT` or `--out` says otherwise.
 
 **Measure** recorded sessions against hand labels:
 

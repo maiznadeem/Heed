@@ -13,6 +13,7 @@ what is in it. No model runs here.
 import argparse
 import base64
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -28,8 +29,8 @@ from . import config
 from .pipeline import encode_jpeg
 from .server import Hub, make_hello
 
-CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-SCRATCH = Path("G:/Claude/workspace/distracted-driver/scratch/detector")
+CHROME = os.environ.get("DDD_CHROME") or shutil.which("chrome") or shutil.which("google-chrome") or r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+SCRATCH = Path(os.environ.get("DDD_SCRATCH") or tempfile.gettempdir())   # where the temporary browser profile lives
 RENDER_JPEG_QUALITY = 95
 CHROME_FLAGS = ["--headless=new", "--hide-scrollbars", "--mute-audio", "--no-first-run", "--no-default-browser-check",
                 "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-extensions",
