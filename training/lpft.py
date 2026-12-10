@@ -13,6 +13,13 @@ Folds run in parallel, one process per GPU.
     python ddtrain.py --data=heed --probe clip+clipl --l2 0.01 --alert 0.8 --save-features --final-without "..."
     python lpft.py --l2 0.01 --final       # then this; --final trains on splits final_tr (ddtrain's --final-without)
     python lpft.py --smoke                 # a quick end-to-end check
+    python lpft.py --l2 0.01 --final --with-clipl   # K4b: fine-tuned CLIP-B ++ ddtrain's frozen CLIP-L, one probe
+
+--with-clipl (K4b): after each fold's fine-tune, the fine-tuned CLIP-B features of the fold's rows are put beside the
+frozen CLIP-L block of ddtrain's feat_clip_clipl.npy (same session) and a fresh ddtrain.fit_probe is fitted on the
+training rows, as ddtrain fits its clip+clipl probe. Writes oof_lpft_clipl.csv, runs_lpft_clipl.json and, with
+--final, heed_lpft_clipl.onnx (both towers inside, like ddtrain's clip+clipl export); the plain LP-FT files are not
+touched.
 """
 import argparse
 import json
@@ -234,11 +241,53 @@ def fit(job, cfg, disk, y, dense, tr, va, head, dev, tag, clock=None):
                         images_per_second=round(steps * bs / sec)))
         print(tag, job, log[-1], flush=True)
     logits = predict(model, disk, va, dev) if len(va) else torch.zeros(0, dd.NC)
-    res = dict(logits=logits, log=log, n_train_per_epoch=int(steps * bs), steps=int(total), t_start=t0, t_end=time.time())
+    res = dict(logits=logits, log=log, n_train_per_epoch=int(steps * bs), steps=int(total), t_start=t0)
     if job == "final":
         res["state"] = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+    if cfg.get("with_clipl"):
+        del opt, sched, scaler, params
+        if dev.type == "cuda":
+            torch.cuda.empty_cache()
+        res.update(clipl_probe(model, cfg, disk, y, tr, va, dev, f"{tag} {job}"))
+    res["t_end"] = time.time()
     print(f"{tag} {job} done in {(time.time() - t0) / 60:.1f} min", flush=True)
     return res
+
+
+def clipl_probe(model, cfg, disk, y, tr, va, dev, tag):
+    """K4b: fine-tuned CLIP-B features (embed(): cls + mean patch, unit length, the block ddtrain normalises in
+    clip+clipl) of the training and held-out rows, beside the frozen CLIP-L block read from ddtrain's saved
+    features, then ddtrain.fit_probe on the training rows (its standardisation, its L2). Returns held-out logits and
+    the raw-feature weights (w [D, NC], b [NC]) that ddtrain.ProbeDeploy takes."""
+    t = time.time()
+    idx = np.concatenate([tr, va])
+    fb = predict(model, disk, idx, dev, embed=True)                       # fp16 autocast, returned as float32
+    lo = cfg["clipl_from"]
+    assert fb.shape[1] == lo, f"fine-tuned CLIP-B features {tuple(fb.shape)}, the saved block has {lo} columns"
+    model.cpu()
+    if dev.type == "cuda":
+        torch.cuda.empty_cache()
+    t_b = time.time() - t
+    f = np.load(cfg["feat_file"], mmap_mode="r")
+    order = np.argsort(idx, kind="stable")
+    x = torch.empty(len(idx), f.shape[1], device=dev)                     # built on the GPU: little host RAM
+    x[:, :lo] = fb.to(dev)
+    del fb
+    for s in range(0, len(idx), 8192):                                    # sorted reads, in pieces
+        o = order[s:s + 8192]
+        x[torch.from_numpy(o).to(dev), lo:] = torch.from_numpy(np.asarray(f[idx[o], lo:], np.float32)).to(dev)
+    yt = torch.from_numpy(y[idx]).to(dev)
+    tf32 = torch.backends.cuda.matmul.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = False                         # as ddtrain's probe (default precision)
+    w, b = dd.fit_probe(x[:len(tr)], yt[:len(tr)], cfg["l2"])
+    logits = (x[len(tr):] @ w + b).cpu() if len(va) else torch.zeros(0, dd.NC)
+    torch.backends.cuda.matmul.allow_tf32 = tf32
+    del x
+    if dev.type == "cuda":
+        torch.cuda.empty_cache()
+    print(f"{tag} K4b probe on [fine-tuned CLIP-B ++ frozen CLIP-L] {tuple(w.shape)}: CLIP-B features of {len(idx)} "
+          f"rows {t_b:.0f}s, all {time.time() - t:.0f}s", flush=True)
+    return dict(clipl_logits=logits, clipl_w=w.cpu(), clipl_b=b.cpu(), clipl_seconds=round(time.time() - t, 1))
 
 
 def worker(a):
@@ -259,6 +308,8 @@ def worker(a):
 
     def clock(ips):
         n = sum(cfg["epochs"] * cfg["rows_per_epoch"][j] for j in jobs) + sum(len(rows[f"{j}_va"]) / 3 for j in jobs)
+        if cfg.get("with_clipl"):                                         # the K4b feature pass, ~3x training speed
+            n += sum(len(rows[f"{j}_tr"]) + len(rows[f"{j}_va"]) for j in jobs) / 3
         print(f"{tag} PROJECTED: this GPU's jobs {jobs} take about {n / ips / 60:.1f} min at {ips:.0f} img/s "
               f"(budget for the whole cross-validation {cfg['budget_min']} min)", flush=True)
     for n, job in enumerate(jobs):
@@ -266,6 +317,41 @@ def worker(a):
                   clock if n == 0 else None)
         torch.save(res, f"{work}/out_{job}.pt")
     print(f"{tag} all jobs done in {(time.time() - t0) / 60:.1f} min", flush=True)
+
+
+def export_k4b(a, df, disk, res, final_tr, temperature, accuracy, store):
+    """One ONNX like ddtrain's clip+clipl export: ProbeDeploy(Concat([CLIP-B, CLIP-L])), frames 0..255 -> logits.
+    The CLIP-B tower carries the fine-tuned weights, the CLIP-L tower the pretrained ones (loaded only now)."""
+    import timm
+    dd.need_onnx()
+    timm.layers.set_fused_attn(False)                                     # plain attention exports cleanly
+    tb = dd.Features(a.arch, SIZE, pretrained=False)
+    tb.load_state_dict({k[len("feats."):]: v for k, v in res["state"].items() if k.startswith("feats.")})
+    tl = dd.Features(dd.PROBE["clipl"]["timm"], SIZE, pretrained=not a.random_init)
+    dep = dd.ProbeDeploy(dd.Concat([tb, tl]), res["clipl_w"], res["clipl_b"]).eval()
+    f = np.load(a.features or f"{a.out}/feat_clip_clipl.npy", mmap_mode="r")
+    lo = 2 * tb.net.num_features
+    idx = np.sort(np.random.default_rng(1).choice(len(df), 8, replace=False))
+    with torch.no_grad():                                                 # the export's CLIP-L tower = the saved block
+        x = torch.from_numpy(np.ascontiguousarray(disk[idx])).float()
+        cos = float(F.cosine_similarity(F.normalize(tl(x), dim=1), torch.from_numpy(np.asarray(f[idx, lo:], np.float32)),
+                                        dim=1).min())
+    print(f"K4b export: CLIP-L tower vs saved CLIP-L block on 8 rows, min cosine {cos:.5f}", flush=True)
+    assert cos > 0.995, "the export's CLIP-L tower does not match the CLIP-L features the probe was fitted on"
+    onnx = dd.export_module(dep, SIZE, "heed_lpft_clipl", dd.check_rows(df))
+    timm.layers.set_fused_attn(True)
+    without = None
+    if os.path.exists(f"{store}/cfg.json"):                               # ddtrain's run settings (--final-without)
+        without = json.load(open(f"{store}/cfg.json")).get("final_without")
+    json.dump(dict(model=f"{a.arch} (LP-FT: last {a.blocks} blocks + final norm fine-tuned) + {dd.PROBE['clipl']['timm']} "
+                         "(frozen) + linear probe", file="heed_lpft_clipl.onnx", input_name="frames", output_name="logits",
+                   input="float32 NCHW RGB 0..255, frame squashed to size x size (bilinear)", size=SIZE,
+                   classes=dd.CLASSES, labels=dd.LABELS, temperature=temperature, trained_without=without,
+                   probe_l2=a.l2, **({"alert_threshold": a.alert} if a.alert else {}),
+                   held_out_driver_accuracy=accuracy), open(f"{a.out}/heed_lpft_clipl.json", "w"), indent=1)
+    print(f"ONNX {a.out}/heed_lpft_clipl.onnx sha256 {onnx['sha256']} ({onnx})", flush=True)
+    return dict(trained_on=f"splits final_tr ({len(final_tr)} rows), same recipe, no check possible", epochs=res["log"],
+                clipl_tower_vs_saved_min_cosine=round(cos, 5), onnx=onnx)
 
 
 def find_store(given):
@@ -329,6 +415,8 @@ def main():
     ap.add_argument("--budget-min", type=float, default=75, help="cross-validation budget; over it, dense rows are subsampled")
     ap.add_argument("--features", default=None, help="ddtrain --save-features file (default OUT/feat_clip_clipl.npy)")
     ap.add_argument("--smoke", action="store_true", help="2 folds x 300 rows, 1 short epoch")
+    ap.add_argument("--with-clipl", action="store_true", help="K4b: probe on fine-tuned CLIP-B ++ ddtrain's frozen "
+                    "CLIP-L features (needs feat_clip_clipl.npy from ddtrain --save-features in this session)")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--every", type=int, default=200, help="print progress every this many steps")
     ap.add_argument("--store", default=None, help="ddtrain's store dir (default: the newest of /dev/shm/dd, /tmp/dd)")
@@ -384,7 +472,17 @@ def main():
     t = time.time()
     model = Lpft(a.arch, pretrained=not a.random_init).eval()
     need = np.unique(np.concatenate([rows[f"{j}_{s}"] for j in jobs for s in ("tr", "va")]))
-    feat, how = saved_features(a.features or f"{a.out}/feat_clip_clipl.npy", model, disk, len(df), dev)
+    feat_file = a.features or f"{a.out}/feat_clip_clipl.npy"
+    feat, how = saved_features(feat_file, model, disk, len(df), dev)
+    clipl_from = None
+    if a.with_clipl:                                                      # columns [0, d) matched CLIP-B: the rest is CLIP-L
+        assert feat is not None, f"--with-clipl needs ddtrain's saved clip+clipl features: {how}"
+        clipl_from = 2 * model.feats.net.num_features
+        shape = np.load(feat_file, mmap_mode="r").shape
+        if a.arch == BACKBONE:
+            assert clipl_from == 1536 and shape == (len(df), 1536 + 2048), f"{feat_file}: {shape}, want ({len(df)}, 3584)"
+        assert shape[1] > clipl_from, f"{feat_file}: {shape} has no CLIP-L block after column {clipl_from}"
+        how += f"; CLIP-L block = columns [{clipl_from}, {shape[1]}) of {shape}"
     if feat is None:
         print("features:", how, "-> extracting with the frozen backbone", flush=True)
         feat = torch.zeros(len(df), 2 * model.feats.net.num_features)
@@ -410,7 +508,8 @@ def main():
     bs = min(a.bs, 32) if a.smoke else a.bs
     cfg = dict(arch=a.arch, random_init=a.random_init, epochs=1 if a.smoke else a.epochs, lr=a.lr, head_lr=a.head_lr,
                wd=a.wd, warmup=a.warmup, smooth=a.smooth, blocks=a.blocks, bs=bs, l2=a.l2, seed=a.seed,
-               every=min(a.every, 5) if a.smoke else a.every, budget_min=a.budget_min, x=x_path, dense_keep=1.0)
+               every=min(a.every, 5) if a.smoke else a.every, budget_min=a.budget_min, x=x_path, dense_keep=1.0,
+               with_clipl=a.with_clipl, feat_file=feat_file, clipl_from=clipl_from)
     nw = len(devs)
     queues = [q for q in dd.plan(jobs, nw) if q]
     train_ips, eval_ips = bench(model, cfg, disk, y, dev, 3 if a.smoke else 30)
@@ -428,6 +527,8 @@ def main():
                 tr = rows[f"{j}_tr"]
                 n = (~dense[tr]).sum() + keep * dense[tr].sum()
                 s += cfg["epochs"] * n / train_ips + len(rows[f"{j}_va"]) / eval_ips + 30   # 30 s: model build
+                if a.with_clipl:                                          # K4b: feature pass + probe
+                    s += (len(tr) + len(rows[f"{j}_va"])) / eval_ips + 60
             q_s.append(s)
         return (time.time() - t0 + max(q_s)) / 60
     target = 0.9 * a.budget_min                                           # two processes share the CPU: a margin
@@ -458,25 +559,35 @@ def main():
     ft_s = time.time() - t
 
     # ---- 4. score: ddtrain's oof format and report
+    sfx = "_clipl" if a.with_clipl else ""                                # K4b never overwrites the plain LP-FT files
     oof, sc, fold_rows, cv_end = np.zeros((len(df), dd.NC), np.float32), np.zeros(len(df), bool), [], 0.0
+    ft_oof = np.zeros((len(df), dd.NC), np.float32)
     res = {j: torch.load(f"{work}/out_{j}.pt", weights_only=True) for j in jobs}
     for j in (j for j in jobs if j.startswith("cv")):
         va = rows[f"{j}_va"]
-        oof[va], sc[va] = res[j]["logits"].numpy(), True
+        ft_oof[va] = res[j]["logits"].numpy()
+        oof[va], sc[va] = res[j]["clipl_logits"].numpy() if a.with_clipl else ft_oof[va], True
         m = dd.report(oof[va], y[va])
         cv_end = max(cv_end, res[j]["t_end"])
         fold_rows.append(dict(fold=int(j[2:]), held_out_drivers=held[j], n_val=int(len(va)), accuracy=m["accuracy"],
                               macro_f1=m["macro_f1"], log_loss=m["log_loss"], probe_init=lp.get(j),
                               train_rows_per_epoch=res[j]["n_train_per_epoch"], steps=res[j]["steps"],
                               seconds=round(res[j]["t_end"] - res[j]["t_start"], 1), epochs=res[j]["log"]))
-        print(f"LPFT {j}: held-out accuracy {m['accuracy']} macro-F1 {m['macro_f1']} (probe init {lp.get(j)})", flush=True)
+        if a.with_clipl:
+            mf = dd.report(ft_oof[va], y[va])
+            fold_rows[-1].update(finetuned_head=dict(accuracy=mf["accuracy"], macro_f1=mf["macro_f1"]),
+                                 k4b_probe_seconds=res[j]["clipl_seconds"])
+        print(f"LPFT{sfx} {j}: held-out accuracy {m['accuracy']} macro-F1 {m['macro_f1']} (probe init {lp.get(j)}"
+              + (f", fine-tuned head {fold_rows[-1]['finetuned_head']})" if a.with_clipl else ")"), flush=True)
     o = df[["subject", "classname", "img"]].copy()
     o["scored"] = sc
     for i, c in enumerate(dd.CLASSES):
         o["logit_" + c] = oof[:, i]
-    o.to_csv(f"{a.out}/oof_lpft.csv", index=False)
+    o.to_csv(f"{a.out}/oof_lpft{sfx}.csv", index=False)
     pooled = dd.report(oof[sc], y[sc])
-    R = dict(kind="LP-FT: CLIP ViT-B/16, linear probe init (ddtrain.fit_probe), then last blocks + final norm + head",
+    R = dict(kind="LP-FT: CLIP ViT-B/16, linear probe init (ddtrain.fit_probe), then last blocks + final norm + head"
+             + ("; K4b: then a fresh ddtrain.fit_probe on [fine-tuned CLIP-B ++ frozen CLIP-L] features of the fold's "
+                "training rows (each block unit length, as ddtrain's clip+clipl)" if a.with_clipl else ""),
              backbone=a.arch, smoke=a.smoke, folds=fold_rows, held_out_drivers_pooled=pooled,
              probe_init_pooled={k: v for k, v in dd.report(lp_oof[sc], y[sc]).items() if k in ("accuracy", "macro_f1", "log_loss")},
              temperature=round(dd.temperature(oof[sc], y[sc]), 4),
@@ -498,19 +609,24 @@ def main():
                        projected_cv_minutes=round(cv_minutes(keep), 1), fine_tune_wall_seconds=round(ft_s, 1),
                        cross_validation_wall_seconds=round(cv_end - t0, 1), queues=queues),
              gpus=[torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())], torch=torch.__version__)
+    if a.with_clipl:
+        R["finetuned_head_pooled"] = {k: v for k, v in dd.report(ft_oof[sc], y[sc]).items()
+                                      if k in ("accuracy", "macro_f1", "log_loss")}
     R["per_driver_accuracy"] = {s: round(float((oof.argmax(1)[g.index] == g["y"].values).mean()), 4)
                                 for s, g in df[sc].groupby("subject")}
     dd.real_video_extras(R, df, oof, y, sc)
     hd = R["held_out_drivers_pooled"]
-    print(f"LPFT pooled: held-out accuracy {hd['accuracy']} macro-F1 {hd['macro_f1']} log loss {hd['log_loss']} "
-          f"(probe init {R['probe_init_pooled']})", flush=True)
+    print(f"LPFT{sfx} pooled: held-out accuracy {hd['accuracy']} macro-F1 {hd['macro_f1']} log loss {hd['log_loss']} "
+          f"(probe init {R['probe_init_pooled']}, fine-tuned head {R.get('finetuned_head_pooled')})", flush=True)
     for src, v in R.get("by_source", {}).items():
         print("LPFT SOURCE", src, v, flush=True)
     if "attentive_vs_distracted" in R:
         print("LPFT ATTENTIVE/DISTRACTED:", R["attentive_vs_distracted"], flush=True)
 
     # ---- 5. the shipped model: final_tr, same recipe, exported like ddtrain's probe (frames 0..255 -> logits)
-    if a.final:
+    if a.final and a.with_clipl:
+        R["final"] = export_k4b(a, df, disk, res["final"], rows["final_tr"], R["temperature"], hd["accuracy"], store)
+    elif a.final:
         import timm
         dd.need_onnx()
         timm.layers.set_fused_attn(False)                                 # plain attention exports cleanly
@@ -527,7 +643,7 @@ def main():
                        held_out_driver_accuracy=hd["accuracy"]), open(f"{a.out}/heed_lpft.json", "w"), indent=1)
         print(f"ONNX {a.out}/heed_lpft.onnx sha256 {R['final']['onnx']['sha256']} ({R['final']['onnx']})", flush=True)
     R["total_wall_seconds"] = round(time.time() - t0, 1)
-    json.dump(R, open(f"{a.out}/runs_lpft.json", "w"), indent=1)
+    json.dump(R, open(f"{a.out}/runs_lpft{sfx}.json", "w"), indent=1)
     for f in os.listdir(work):                                            # the RAM store keeps only ddtrain's files
         os.remove(f"{work}/{f}")
     os.rmdir(work)
