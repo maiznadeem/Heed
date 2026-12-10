@@ -195,7 +195,19 @@ def vlog_trees(hits):
             t["file"] = os.path.basename(d) + "/" + t["file"].astype(str)
         trees.append(t)
     print("vlog label trees:", [(os.path.basename(os.path.dirname(h)), len(t)) for h, t in zip(sorted(hits), trees)], flush=True)
-    return pd.concat(trees, ignore_index=True)
+    v = pd.concat(trees, ignore_index=True)
+    # Sealed test people (R0, 2026-12-10) never train. The list is private (it names channels), so it comes from an
+    # attached private dataset or HEED_SEALED, never from this repo; with more than one tree it must be there.
+    seal = [os.environ["HEED_SEALED"]] if os.environ.get("HEED_SEALED") else \
+        glob.glob("/kaggle/input/**/sealed_groups.csv", recursive=True) + glob.glob("/kaggle/input/**/SEALED-GROUPS.csv", recursive=True)
+    assert seal or len(trees) == 1, "several label trees but no sealed_groups.csv attached: sealed test people would train"
+    if seal:
+        sg = pd.read_csv(seal[0], dtype=str)
+        sealed = set(sg.loc[sg["sealed"].str.strip().str.lower() == "true", "group"])
+        drop = v["channel"].astype(str).isin(sealed)
+        print(f"sealed test groups: {len(sealed)} listed, {int(drop.sum())} rows dropped from training", flush=True)
+        v = v[~drop].reset_index(drop=True)
+    return v
 
 
 def heed_frames(cfg):
