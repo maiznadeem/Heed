@@ -182,13 +182,29 @@ def person_crops(store):
     print(f"person crops: {found} of {len(x)} frames", flush=True)
 
 
+def vlog_trees(hits):
+    """Every labels.csv tree of the vlog-frames dataset (version >= 3 holds one per pack). The first tree in sorted
+    order keeps its file ids; later trees get their folder name in front, so ids stay unique. Adds a `path` column."""
+    import pandas as pd
+    trees = []
+    for i, h in enumerate(sorted(hits)):
+        t = pd.read_csv(h, dtype={"video": str})
+        d = os.path.dirname(h)
+        t["path"] = d + "/" + t["file"].astype(str)
+        if i:
+            t["file"] = os.path.basename(d) + "/" + t["file"].astype(str)
+        trees.append(t)
+    print("vlog label trees:", [(os.path.basename(os.path.dirname(h)), len(t)) for h, t in zip(sorted(hits), trees)], flush=True)
+    return pd.concat(trees, ignore_index=True)
+
+
 def heed_frames(cfg):
     """One table over the sources. Columns: path, img, subject (one person), classname, source, kind, conf."""
     import pandas as pd
     parts = []
     hits = glob.glob("/kaggle/input/**/labels.csv", recursive=True)
     assert hits, "Vlog frames not attached (heed-vlog-frames)."
-    v = pd.read_csv(hits[0])
+    v = vlog_trees(hits)
     if "subject_is_driver" in v:                           # a passenger or bystander in view is not the driver
         v = v[v["subject_is_driver"].astype(str).str.strip().str.lower() != "no"].reset_index(drop=True)
     v["classname"] = v["label"].map(VLOG_MAP)               # NITYMED (night yawning, research use) is one channel
@@ -210,7 +226,7 @@ def heed_frames(cfg):
         v.loc[dense, "classname"] = before.where((before == after) & (before != "")).reindex(v.index)[dense]
         print("label corrections applied:", int(hit.sum()), flush=True)
     v = v[v["classname"].notna()].rename(columns={"channel": "subject", "file": "img"})
-    v["path"], v["source"] = os.path.dirname(hits[0]) + "/" + v["img"], "vlog"
+    v["source"] = "vlog"
     parts.append(v[["path", "img", "subject", "classname", "source", "kind", "conf"]])
     ala = glob.glob("/kaggle/input/**/Using Phone", recursive=True)
     assert ala, "Ala Mahlak driver monitoring dataset not attached."
@@ -315,14 +331,12 @@ def prepare(cfg, store):
         # kind "sparse" = a frame labelled by hand, "dense" = a frame between two hand labels that agree.
         hits = glob.glob("/kaggle/input/**/labels.csv", recursive=True)
         assert hits, "Vlog frames not attached (heed-vlog-frames)."
-        root = os.path.dirname(hits[0])
-        df = pd.read_csv(hits[0])
+        df = vlog_trees(hits)
         df["classname"] = df["label"].map(VLOG_MAP)
         df = df[df["classname"].notna()].rename(columns={"channel": "subject", "file": "img"})
         if cfg["smoke"]:
             df = df.groupby("subject", group_keys=False).head(40)
         df = df.reset_index(drop=True)
-        df["path"] = root + "/" + df["img"]
     else:
         hits = glob.glob("/kaggle/input/**/driver_imgs_list.csv", recursive=True)
         assert hits, "Competition data not attached (state-farm-distracted-driver-detection)."
