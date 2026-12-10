@@ -909,6 +909,8 @@ def real_video_extras(R, df, oof, y, sc):
         R["by_source"] = {}
         for src in sorted(df["source"].unique()):
             m = sc & (df["source"] == src).values
+            if not m.any():                              # a smoke subset can leave a source unscored
+                continue
             rp = report(oof[m], y[m])
             R["by_source"][src] = dict(n=rp["n"], drivers=int(df[m]["subject"].nunique()), accuracy=rp["accuracy"],
                                        per_class=[(c["cls"], c["recall"], c["precision"], c["support"]) for c in rp["per_class"]])
