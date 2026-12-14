@@ -14,6 +14,11 @@ dependencies = [
   "websockets",
 ]
 
+[project.optional-dependencies]
+# FUSE / FUSE_V (a "fuse" or "fusev" block in the model JSON): W as a second output of the app session (onnx) and the
+# driver's face (MediaPipe 1.3.0: the version the store's token job pins and the token parity run used)
+fuse = ["onnx", "mediapipe==1.3.0"]
+
 [dependency-groups]
 dev = ["pytest", "onnx", "httpx"]
 

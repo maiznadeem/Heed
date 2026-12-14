@@ -10,8 +10,10 @@ def r5(x: float) -> float:
 
 
 class Processor:
-    def __init__(self, model, smoothing: SmoothingConfig, recorder: Recorder):
-        self.model, self.recorder = model, recorder
+    def __init__(self, model, smoothing: SmoothingConfig, recorder: Recorder, fuse=None):
+        """fuse: an optional ddd.fuse runner (FUSE or FUSE_V, see ddd.fuse.runner_for); its output goes to state[fuse.key].
+        None (the default) = the app alone, records unchanged."""
+        self.model, self.recorder, self.fuse = model, recorder, fuse
         th = alert_threshold(model.meta)
         self.smoother = Smoother(smoothing, model.info["tones"] if th is not None else None, th)
         self.fps = FpsMeter()
@@ -29,6 +31,12 @@ class Processor:
         }
         if self.smoother.alert_threshold is not None:   # alert mode only, so old records keep their shape
             state["p_distracted"] = None if s.p_distracted is None else round(s.p_distracted, 4)
+        if self.fuse is not None:                        # FUSE / FUSE_V only, so other records keep their shape
+            state[self.fuse.key] = self.fuse.step(frame, t, state)
         self.i += 1
         self.recorder.frame(state)
         return state
+
+    def close(self):
+        if self.fuse is not None:
+            self.fuse.close()
