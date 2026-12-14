@@ -15,6 +15,7 @@
   "student": ["fuse_student_k0.onnx", "fuse_student_k1.onnx"],
   "tau": 0.97,
   "combine": "mean",
-  "face": {"yunet": "yunet.onnx", "landmarker": "face_landmarker.task", "facex": "driver_clip.onnx"}
+  "face": {"yunet": "yunet.onnx", "landmarker": "face_landmarker.task", "facex": "driver_clip.onnx"},
+  "away": {"heads": ["fuse_away_k0.onnx", "fuse_away_k1.onnx"], "tau": 0.94, "combine": "mean"}
  }
 }
