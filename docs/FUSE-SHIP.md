@@ -141,7 +141,10 @@ camera / file frame (t, BGR)
     landed 1 to 3 frames from the frame the app decodes.
 - **Decisions.** Running the app's own path over the evaluation units reproduces the evaluated student's decisions on the
   still-image route, and on the video route when the frames are the same (PASS on exact frames). The earlier video gap traced
-  to an offset in the stored evaluation tokens, not to the app. The merge waits on the remaining sealed check, so this is a draft.
+  to an offset in the stored evaluation tokens, not to the app.
+- **Held-out test.** On a held-back set of posed in-car drivers the model never saw (214 distraction events, 48 attentive
+  clips), FUSE caught 62.2% of events against 40.2% for the app alone: +22.0 points [16.3, 27.9]. It added no false alerts
+  (0 of 48 attentive clips). That set is posed, so it says nothing about naturalistic driving.
 - **Unit tests:** `tests/test_fuse.py`, `tests/test_face.py`, `tests/test_export_student.py` and `tests/test_fusev.py`.
 
 ## FUSE_V (experimental, off)
