@@ -62,7 +62,8 @@ This repo ships no weights. FUSE needs, beside the model JSON:
 | `yunet.onnx` | OpenCV Zoo YuNet face detector, `face_detection_yunet_2023mar.onnx` (232,589 bytes, sha256 `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`) | https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet | MIT |
 | `face_landmarker.task` | Google MediaPipe Face Landmarker, float16 v1 (3,758,596 bytes, sha256 `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff`) | https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task | Apache 2.0 |
 
-- Both of the model JSON's internal nodes are added as session outputs when the app loads; this is why FUSE needs `onnx`.
+- The two internal nodes (the app model's `/feats/Concat_output_0` and the face tower's `/feats/Concat_2_output_0`) are
+  added as session outputs when the app loads; this is why FUSE needs `onnx`.
 - The two-tower model then still runs once per frame: one pass gives the app's logits and the student's W.
 - A 1.5 GB two-tower model briefly takes about 3 GB of RAM more while it loads.
 
@@ -125,7 +126,10 @@ camera / file frame (t, BGR)
   - The face step runs in the pipeline thread on the frames that land on grid tiles. If it makes a frame late, the file
     pipeline skips frames as it already does, and the record shows those skips.
 - **A FUSE-only alert appears about 1 s after its moment,** because of the strip's look-ahead. App alerts are not delayed.
-- **Measured on a CPU** (one run of `ddd.batch` on a 10 s clip, `DDD_PROVIDER=cpu`): LOCAL_RUN.
+- **Measured on a CPU** (`ddd.batch`, `DDD_PROVIDER=cpu`, 4 threads, a 10 s 1080p clip at 30 fps): 300 frames in 374 s,
+  about 1.25 s a frame. The two-tower model took 1.18 s of that; FUSE's face step and students at 4 Hz, plus decoding,
+  added under 70 ms a frame on average. On a GPU the two-tower model is the part that speeds up (about 10 ms for CLIP-B on
+  an RX 6700 XT with DirectML).
 
 ## How it was checked
 
