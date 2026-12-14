@@ -140,7 +140,8 @@ camera / file frame (t, BGR)
   - A separate frame-selection gap is known and reported: on some long videos the training features' seek-based reader
     landed 1 to 3 frames from the frame the app decodes.
 - **Decisions.** Running the app's own path over the evaluation units reproduces the evaluated student's decisions on the
-  still-image route. The video route's check is still open, so this is a draft.
+  still-image route, and on the video route when the frames are the same (PASS on exact frames). The earlier video gap traced
+  to an offset in the stored evaluation tokens, not to the app. The merge waits on the remaining sealed check, so this is a draft.
 - **Unit tests:** `tests/test_fuse.py`, `tests/test_face.py`, `tests/test_export_student.py` and `tests/test_fusev.py`.
 
 ## FUSE_V (experimental, off)
