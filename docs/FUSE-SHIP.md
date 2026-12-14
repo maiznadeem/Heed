@@ -21,6 +21,9 @@ alert(t) = app alert(t)  OR  s(t) >= tau
 FUSE is **off** unless the model JSON has a `fuse` block. Without the block the app runs exactly as before: the same ONNX
 session, the same records, no new keys.
 
+An optional third channel, **the away channel** (FUSE2), is off unless the `fuse` block also has an `away` block (see "The
+away channel" below).
+
 FUSE_V, a variant with a vision-language verifier, is **experimental and off** (see the end).
 
 ## Enable it
@@ -50,6 +53,38 @@ uv run python -m ddd.batch --source path/to/clip.mp4 --model models/<your fuse m
 
 `session.json` records the parsed `fuse` block. Each frame in `frames.jsonl` gets `fuse` (below).
 
+## The away channel (FUSE2, optional)
+
+With an `away` block inside the `fuse` block, a third channel joins the OR. For each moment t:
+
+```
+alert(t) = app alert(t)  OR  s(t) >= tau  OR  q(t) >= tau_away
+```
+
+- **The away heads.** Networks of the student's shape (`tools/fuse_student.py` with one output) on the same 9-tile strip
+  and the same tokens. Each gives one logit; `q` is the MEAN of the heads' sigmoid probabilities.
+- **The name.** The app's shown class when the app alerts; else the student's argmax among heads 1..5 when the student
+  alerts; else (the away channel alone) the model's own `away` class, so the page shows that class's `labels` / `short`
+  entry ("Looking away" in the example). A model without an `away` class is refused.
+- **No idle gate, no hold, no extra smoothing** on the away channel either.
+- **The block.**
+
+  ```json
+  "fuse": {"student": [...], "tau": 0.97, "combine": "mean", "face": {...},
+           "away": {"heads": ["fuse_away_k0.onnx", "fuse_away_k1.onnx"], "tau": 0.94, "combine": "mean"}}
+  ```
+
+  - **Required.** `heads` (a non-empty list of paths, relative to the model JSON) and `tau` (0 < tau < 1).
+  - **Optional.** `combine` (only `"mean"`). Unknown keys are refused.
+- **The record.** Each moment also carries `q` and `away_alert`, and `alert` = `app_alert` OR `student_alert` OR
+  `away_alert`. The live state's `source` can be `"away"`, and it has the latest moment's `q`.
+- **Without an `away` block** FUSE runs exactly as above: the same decisions and the same record, byte for byte
+  (`tests/test_fuse.py` pins it).
+- **Export.** `tools/export_student.py` takes an away checkpoint `away_f<frac>_k<fold>.best.pt`: the ONNX has the student's
+  inputs and `logits` [1, 1], and it is refused unless its sigmoid matches torch within 1e-4 on >= 500 strips (and, with
+  `--tau`, gives the same decision on every strip).
+- **Cost.** About 0.8 ms per head per 0.25 s tile on one CPU thread, like a student fold model.
+
 ## The model files (none are in this repo)
 
 This repo ships no weights. FUSE needs, beside the model JSON:
@@ -58,6 +93,7 @@ This repo ships no weights. FUSE needs, beside the model JSON:
 |---|---|---|---|
 | the app model (`.onnx` + `.json`) | Two frozen towers, CLIP ViT-B/16 and ViT-L/14, plus a linear head: `training/ddtrain.py --probe clip+clipl --alert 0.8`. FUSE reads the towers' features from its internal node `/feats/Concat_output_0`. | train it (README, "Train it") | yours |
 | `facex` | The CLIP ViT-B/16 face tower: any `--probe clip` model from `training/ddtrain.py` (for example `driver_clip.onnx`). Only its frozen backbone is used, read at node `/feats/Concat_2_output_0`; its head is ignored. | train it | yours |
+| `fuse_away_k*.onnx` | The away heads (only with an `away` block). The network is `tools/fuse_student.py` with one output; `tools/export_student.py` exports them like the student. | your own training | yours |
 | `fuse_student_k*.onnx` | The student fold models. The network is `tools/fuse_student.py`; `tools/export_student.py` turns a trained checkpoint into this ONNX and refuses unless it matches torch on >= 500 strips. The student's training run is not part of this repo. | your own training | yours |
 | `yunet.onnx` | OpenCV Zoo YuNet face detector, `face_detection_yunet_2023mar.onnx` (232,589 bytes, sha256 `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`) | https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet | MIT |
 | `face_landmarker.task` | Google MediaPipe Face Landmarker, float16 v1 (3,758,596 bytes, sha256 `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff`) | https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task | Apache 2.0 |
@@ -145,6 +181,8 @@ camera / file frame (t, BGR)
 - **Held-out test.** On a held-back set of posed in-car drivers the model never saw (214 distraction events, 48 attentive
   clips), FUSE caught 62.2% of events against 40.2% for the app alone: +22.0 points [16.3, 27.9]. It added no false alerts
   (0 of 48 attentive clips). That set is posed, so it says nothing about naturalistic driving.
+- **The away channel** has unit tests (parsing, the OR rule and its names, the byte-identical pin without it); its own
+  evaluation is not reported here.
 - **Unit tests:** `tests/test_fuse.py`, `tests/test_face.py`, `tests/test_export_student.py` and `tests/test_fusev.py`.
 
 ## FUSE_V (experimental, off)
@@ -168,11 +206,11 @@ alert(t) = app alert(t)  OR  (student s(t) >= 0.50  AND  verifier p_yes(t) >= 0.
 
 | file | what |
 |---|---|
-| `ddd/fuse.py` | StripBuffer, the TokenSource and StudentModel interfaces with fakes, AppTokenSource, OnnxStudent, MeanStudent, FuseRunner, fuse_config, runner_for |
+| `ddd/fuse.py` | StripBuffer, the TokenSource and StudentModel interfaces with fakes, AppTokenSource, OnnxStudent, OnnxAway, MeanStudent, FuseRunner (with the optional away channel), fuse_config, runner_for |
 | `ddd/face.py` | the driver's face: YuNet, GEOM, the crops, MediaPipe LMK56, the FACEX tower (FaceTokens) |
 | `ddd/fusev.py` | FUSE_V (experimental): the verifier interface, AsyncVerifier, FuseV, FuseVRunner, fusev_config |
 | `ddd/model.py` | `with_outputs`; with a fuse or fusev block, W is a second output of the app session (`Model.feats`) |
 | `ddd/core.py` | `Processor(..., fuse=None)`: when a runner is given, `state[runner.key]` |
 | `ddd/batch.py`, `ddd/pipeline.py`, `ddd/record.py` | build the runner from the model JSON; session.json records the block |
-| `tools/fuse_student.py`, `tools/export_student.py` | the student network; checkpoint -> ONNX, checked against torch |
-| `docs/fuse-model.example.json` | an example model JSON with a `fuse` block |
+| `tools/fuse_student.py`, `tools/export_student.py` | the student network (and the away head, one output); checkpoint -> ONNX, checked against torch |
+| `docs/fuse-model.example.json` | an example model JSON with a `fuse` block (and its optional `away` block) |
