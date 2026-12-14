@@ -67,6 +67,8 @@ alert(t) = app alert(t)  OR  s(t) >= tau  OR  q(t) >= tau_away
   alerts; else (the away channel alone) the model's own `away` class, so the page shows that class's `labels` / `short`
   entry ("Looking away" in the example). A model without an `away` class is refused.
 - **No idle gate, no hold, no extra smoothing** on the away channel either.
+- **What each channel adds.** The student channel's added catches are on non-phone behaviours. Phone-use alerts come from
+  the app's own channel through the OR, so FUSE2's phone recall equals the app's.
 - **The block.**
 
   ```json
