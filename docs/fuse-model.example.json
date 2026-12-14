@@ -1,0 +1,20 @@
+{
+ "model": "vit_base_patch16_clip_224.openai + vit_large_patch14_clip_224.openai (frozen) + linear probe",
+ "file": "driver_clip_clipl.onnx",
+ "input_name": "frames",
+ "output_name": "logits",
+ "input": "float32 NCHW RGB 0..255, frame squashed to size x size (bilinear)",
+ "size": 224,
+ "classes": ["attentive", "phone", "eat_drink", "groom", "away", "yawn", "no_driver"],
+ "labels": ["Attentive", "On the phone", "Eating or drinking", "Hair and makeup", "Looking away", "Yawning", "No driver in view"],
+ "short": ["Attentive", "Phone", "Eating", "Grooming", "Looking away", "Yawning", "No driver"],
+ "temperature": 1.0,
+ "alert_threshold": 0.8,
+ "display_name": "CLIP ViT-B/16 + ViT-L/14, frozen, linear head, with FUSE",
+ "fuse": {
+  "student": ["fuse_student_k0.onnx", "fuse_student_k1.onnx"],
+  "tau": 0.97,
+  "combine": "mean",
+  "face": {"yunet": "yunet.onnx", "landmarker": "face_landmarker.task", "facex": "driver_clip.onnx"}
+ }
+}

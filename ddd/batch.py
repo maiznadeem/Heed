@@ -11,6 +11,7 @@ from pathlib import Path
 import cv2
 
 from . import config
+from .fuse import runner_for
 from .core import Processor
 from .model import Model
 from .record import Recorder
@@ -25,7 +26,7 @@ def run(source_arg: str, model_arg: str, out: Path, smoothing=config.SmoothingCo
         raise SystemExit("batch mode needs a video file")
     model = Model(model_arg, crop)
     rec = Recorder(out, src, model, smoothing, mode="batch")
-    proc = Processor(model, smoothing, rec)
+    proc = Processor(model, smoothing, rec, runner_for(model, smoothing, live=False))
     t0, n, infer_total = time.perf_counter(), 0, 0.0
     try:
         while True:
@@ -38,6 +39,7 @@ def run(source_arg: str, model_arg: str, out: Path, smoothing=config.SmoothingCo
             if progress and n % 300 == 0:
                 print(f"  {n} frames", file=sys.stderr)
     finally:
+        proc.close()
         src.release()
         wall = time.perf_counter() - t0
         folder = rec.close(frames_read=n, wall_seconds=round(wall, 3),

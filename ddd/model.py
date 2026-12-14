@@ -69,6 +69,21 @@ def alert_threshold(meta: dict) -> float | None:
     return float(x)
 
 
+W_NODE = "/feats/Concat_output_0"   # two-tower models: CLIP-B/16 ++ CLIP-L/14 features, unit norm per tower (3584)
+
+
+def with_outputs(onnx_path: Path, names: list[str]):
+    """The ONNX model with `names` added as graph outputs (needs the `onnx` package): the path itself when they already are,
+    else the serialized model (a 1.5 GB two-tower model costs about 3 GB of RAM while it loads)."""
+    import onnx
+    m = onnx.load(str(onnx_path))
+    have = {o.name for o in m.graph.output}
+    if set(names) <= have:
+        return str(onnx_path)
+    m.graph.output.extend(onnx.ValueInfoProto(name=n) for n in names if n not in have)
+    return m.SerializeToString()
+
+
 def resolve(model_arg: str | Path) -> tuple[Path, Path]:
     """`models/<name>` (with or without .onnx/.json) -> (onnx path, json path)."""
     p = Path(model_arg)
@@ -103,7 +118,11 @@ class Model:
         so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         so.add_session_config_entry("session.intra_op.allow_spinning", "0")   # idle threads sleep instead of spinning
         so.add_session_config_entry("session.inter_op.allow_spinning", "0")
-        self.session = ort.InferenceSession(str(self.onnx_path), sess_options=so, providers=config.providers())
+        # FUSE / FUSE_V read the towers' features (W) from the same forward pass, as a second output of this session
+        self.extra = [W_NODE] if ("fuse" in self.meta or "fusev" in self.meta) else []
+        src = with_outputs(self.onnx_path, self.extra) if self.extra else str(self.onnx_path)
+        self.session = ort.InferenceSession(src, sess_options=so, providers=config.providers())
+        self.feats: dict = {}                   # extra outputs of the last infer, by node name
         self.input_name = self.meta.get("input_name") or self.session.get_inputs()[0].name
         self.output_name = self.meta.get("output_name") or self.session.get_outputs()[0].name
         self.ort_version = ort.__version__
@@ -119,6 +138,9 @@ class Model:
         """-> (probabilities from softmax(logits / temperature), inference milliseconds)."""
         x = preprocess(frame_bgr, self.size, self.crop)
         t0 = time.perf_counter()
-        logits = self.session.run([self.output_name], {self.input_name: x})[0][0]
+        out = self.session.run([self.output_name, *self.extra], {self.input_name: x})
         ms = (time.perf_counter() - t0) * 1000
+        logits = out[0][0]
+        if self.extra:
+            self.feats = {n: v[0] for n, v in zip(self.extra, out[1:])}
         return softmax(logits, self.temperature), ms

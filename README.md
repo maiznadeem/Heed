@@ -371,6 +371,22 @@ recall in alert mode, and confusion matrices. A class with no footage says "no f
 
 Without `--out`, sessions go to `./sessions` (or the folder named by `DDD_OUT`).
 
+**FUSE: a second, temporal opinion (optional, off by default).** FUSE adds a second way to alert, and never removes one:
+
+- **The rule.** Alert when the app alerts OR when a small temporal student is confident the driver is distracted. The
+  student reads 2 s of the driver around each moment, a strip of 9 frames 0.25 s apart, and is confident when its
+  distracted share s >= tau.
+- **The cost of the look-ahead.** Its decisions come 1 s after the moment, because the strip needs the next second. The
+  app's own alerts are not delayed.
+- **Turning it on.** Install the extra (`uv sync --extra fuse`: onnx and MediaPipe) and add a `fuse` block to a two-tower
+  model's JSON. `docs/fuse-model.example.json` shows one. The usual commands then run with it, and every frame in
+  `frames.jsonl` gets a `fuse` record with each 0.25 s decision.
+- **What it needs.** The student fold models, a CLIP face tower, and two face models that we do not ship: YuNet (OpenCV Zoo,
+  MIT) and the MediaPipe Face Landmarker (Apache 2.0). [docs/FUSE-SHIP.md](docs/FUSE-SHIP.md) says where to get each file,
+  how the strip and the tokens are made, and what FUSE costs on CPU and GPU.
+
+FUSE_V, a variant with a vision-language verifier, is experimental and off.
+
 ## Train it
 
 `training/ddtrain.py` is one file that prepares the data, trains, scores every fold and exports ONNX. It runs on a

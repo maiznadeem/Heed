@@ -6,6 +6,7 @@ import time
 import cv2
 
 from . import config
+from .fuse import runner_for
 from .core import Processor
 
 log = logging.getLogger("ddd")
@@ -25,7 +26,7 @@ class Pipeline(threading.Thread):
     def __init__(self, source, model, smoothing, recorder, publish, on_status, loop_file=False):
         super().__init__(name="ddd-pipeline", daemon=True)
         self.src, self.recorder, self.publish, self.on_status, self.loop_file = source, recorder, publish, on_status, loop_file
-        self.proc = Processor(model, smoothing, recorder)
+        self.proc = Processor(model, smoothing, recorder, runner_for(model, smoothing))
         self._stop = threading.Event()
         self._resume = threading.Event()
         self._resume.set()
@@ -63,6 +64,7 @@ class Pipeline(threading.Thread):
         finally:
             if self._stop.is_set() and self.status in ("running", "paused"):
                 self.status = "stopped"
+            self.proc.close()
             self.src.release()
             self.recorder.close(final_status=self.status, error=self.error)
 
