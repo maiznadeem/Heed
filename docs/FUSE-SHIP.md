@@ -72,8 +72,8 @@ alert(t) = app alert(t)  OR  s(t) >= tau  OR  q(t) >= tau_away
 - **The block.**
 
   ```json
-  "fuse": {"student": [...], "tau": 0.97, "combine": "mean", "face": {...},
-           "away": {"heads": ["fuse_away_k0.onnx", "fuse_away_k1.onnx"], "tau": 0.94, "combine": "mean"}}
+  "fuse": {"student": [...], "tau": 0.92, "combine": "mean", "face": {...},
+           "away": {"heads": ["fuse_away_k0.onnx", "fuse_away_k1.onnx"], "tau": 0.93, "combine": "mean"}}
   ```
 
   - **Required.** `heads` (a non-empty list of paths, relative to the model JSON) and `tau` (0 < tau < 1).

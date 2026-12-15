@@ -256,8 +256,9 @@ def test_docs_example_model_json_parses():
     from ddd.model import alert_threshold, class_info
     meta = json.loads((Path(__file__).resolve().parent.parent / "docs" / "fuse-model.example.json").read_text(encoding="utf-8"))
     c = fuse_config(meta)
-    assert c["student"] == ["fuse_student_k0.onnx", "fuse_student_k1.onnx"] and c["tau"] == 0.97 and c["face"]["facex"] == "driver_clip.onnx"
-    assert c["away"] == {"heads": ["fuse_away_k0.onnx", "fuse_away_k1.onnx"], "tau": 0.94, "combine": "mean"}
+    assert c["student"] == [f"fuse_student_k{k}_s{s}.onnx" for k in (0, 1) for s in range(5)] and c["tau"] == 0.92
+    assert c["face"]["facex"] == "driver_clip.onnx"
+    assert c["away"] == {"heads": ["fuse_away_k0.onnx", "fuse_away_k1.onnx"], "tau": 0.93, "combine": "mean"}
     assert alert_threshold(meta) == 0.8 and class_info(meta)["tones"] == TONES7
 
 

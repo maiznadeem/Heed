@@ -12,10 +12,10 @@
  "alert_threshold": 0.8,
  "display_name": "CLIP ViT-B/16 + ViT-L/14, frozen, linear head, with FUSE",
  "fuse": {
-  "student": ["fuse_student_k0.onnx", "fuse_student_k1.onnx"],
-  "tau": 0.97,
+  "student": ["fuse_student_k0_s0.onnx", "fuse_student_k0_s1.onnx", "fuse_student_k0_s2.onnx", "fuse_student_k0_s3.onnx", "fuse_student_k0_s4.onnx", "fuse_student_k1_s0.onnx", "fuse_student_k1_s1.onnx", "fuse_student_k1_s2.onnx", "fuse_student_k1_s3.onnx", "fuse_student_k1_s4.onnx"],
+  "tau": 0.92,
   "combine": "mean",
   "face": {"yunet": "yunet.onnx", "landmarker": "face_landmarker.task", "facex": "driver_clip.onnx"},
-  "away": {"heads": ["fuse_away_k0.onnx", "fuse_away_k1.onnx"], "tau": 0.94, "combine": "mean"}
+  "away": {"heads": ["fuse_away_k0.onnx", "fuse_away_k1.onnx"], "tau": 0.93, "combine": "mean"}
  }
 }
