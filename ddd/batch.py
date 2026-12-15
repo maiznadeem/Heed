@@ -29,7 +29,7 @@ def run(source_arg: str, model_arg: str, out: Path, smoothing=config.SmoothingCo
         raise SystemExit("batch mode needs a video file")
     model = Model(model_arg, crop)
     rec = Recorder(out, src, model, smoothing, mode="batch")
-    proc = Processor(model, smoothing, rec, runner_for(model, smoothing, live=False), still=src.still)
+    proc = Processor(model, smoothing, rec, runner_for(model, smoothing, live=False, fps=src.fps), still=src.still)
     hold = still_frames(smoothing, src.fps) if src.still else 0
     t0, n, k, infer_total = time.perf_counter(), 0, 0, 0.0      # k: frame within the pass (a still replays from 0)
     try:
