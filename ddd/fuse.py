@@ -195,14 +195,21 @@ class StripRunner:
         frame, w, app, name = p
         return (self.tokens(frame, w), app, name, *self.extra(frame))
 
+    def _payload(self, frame, state: dict):
+        return frame, None if self.w_of is None else self.w_of(), app_alert(state, self.tones), state["shown"]
+
+    @staticmethod
+    def _x(strip: Strip):
+        ok = np.array([i is not None and i[0] is not None for i in strip.items])
+        x = np.zeros((TILES, D), np.float32)
+        for k in np.flatnonzero(ok):
+            x[k] = strip.items[k][0]
+        return x, ok
+
     def strips(self, frame, t: float, state: dict):
-        payload = (frame, None if self.w_of is None else self.w_of(), app_alert(state, self.tones), state["shown"])
-        for strip in self.buf.push(t, payload):
-            ok = np.array([i is not None and i[0] is not None for i in strip.items])
+        for strip in self.buf.push(t, self._payload(frame, state)):
+            x, ok = self._x(strip)
             if ok.any():
-                x = np.zeros((TILES, D), np.float32)
-                for k in np.flatnonzero(ok):
-                    x[k] = strip.items[k][0]
                 yield strip, x, ok
 
     def close(self):
@@ -215,24 +222,41 @@ class FuseRunner(StripRunner):
       name}: the full FUSE decision for that moment, with the app's state of the frame at the moment's own tile (None when that
       tile has no frame; then alert = student_alert). This is the per-grid record.
     - "alert", "source" ("app" | "student" | None), "name": what to show now = the app's state of this frame OR the latest
-      moment's student alert (which is 1 s old: the look-ahead); "s" and "t_moment" of that latest moment."""
+      moment's student alert (which is 1 s old: the look-ahead); "s" and "t_moment" of that latest moment.
+    photo() is step() for a still (one picture, no time axis): see there."""
     key = "fuse"
 
     def __init__(self, tokens, student, tones, tau: float, w_of=None):
         super().__init__(tokens, student, tones, w_of)
-        self.tau, self.last = tau, None
+        self.tau, self.last, self.photo_done = tau, None, False
 
     def step(self, frame, t: float, state: dict) -> dict:
+        return self._now(state, [self._moment(strip, x, ok) for strip, x, ok in self.strips(frame, t, state)])
+
+    def photo(self, frame, state: dict) -> dict:
+        """A still: ONE strip of 9 copies of its tile (the scoreboard's photo convention), scored once and stamped t = 0, so the
+        decision is the one a video strip whose 9 tiles are this frame gets. Later calls (a looped still) add no moment."""
         moments = []
-        for strip, x, ok in self.strips(frame, t, state):
-            p = np.asarray(self.student(x, ok), np.float64)
-            s, mid = share(p), strip.items[MID]
-            stu, app = s >= self.tau, (None if mid is None else bool(mid[1]))
-            sname = 1 + int(np.argmax(p[1:6]))
-            name = mid[2] if app else sname if stu else -1
-            moments.append({"t": r5(strip.t), "s": r5(s), "tiles": int(ok.sum()), "student_alert": bool(stu), "app_alert": app,
-                            "alert": bool(app or stu), "name": int(name)})
-            self.last = (moments[-1], sname)
+        if not self.photo_done:
+            self.photo_done = True
+            strip = Strip(0.0, [self._prep(self._payload(frame, state))] * TILES, 0.0)
+            x, ok = self._x(strip)
+            if ok.any():
+                moments.append(self._moment(strip, x, ok))
+        return self._now(state, moments)
+
+    def _moment(self, strip: Strip, x, ok) -> dict:
+        p = np.asarray(self.student(x, ok), np.float64)
+        s, mid = share(p), strip.items[MID]
+        stu, app = s >= self.tau, (None if mid is None else bool(mid[1]))
+        sname = 1 + int(np.argmax(p[1:6]))
+        name = mid[2] if app else sname if stu else -1
+        m = {"t": r5(strip.t), "s": r5(s), "tiles": int(ok.sum()), "student_alert": bool(stu), "app_alert": app,
+             "alert": bool(app or stu), "name": int(name)}
+        self.last = (m, sname)
+        return m
+
+    def _now(self, state: dict, moments: list) -> dict:
         app = app_alert(state, self.tones)
         stu = self.last is not None and self.last[0]["student_alert"]
         src = "app" if app else "student" if stu else None

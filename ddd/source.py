@@ -17,6 +17,7 @@ class Source:
     height: int
     frame_count: int | None
     cap: cv2.VideoCapture
+    still: bool = False    # one picture: an image file (OpenCV's frame count is unreliable for JPEG) or a one-frame file
 
     def info(self) -> dict:
         d = {"kind": self.kind, "name": self.name, "fps": self.fps, "width": self.width,
@@ -50,4 +51,5 @@ def open_source(arg: str) -> Source:
         count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or None
         kind, spec, name, slug = "file", str(p), p.name, re.sub(r"[^A-Za-z0-9._-]+", "_", p.stem)
     w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    return Source(kind, spec, name, slug, float(fps), w, h, count, cap)
+    still = kind == "file" and (count == 1 or cv2.haveImageReader(spec))
+    return Source(kind, spec, name, slug, float(fps), w, h, count, cap, still)

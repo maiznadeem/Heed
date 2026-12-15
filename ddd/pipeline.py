@@ -26,7 +26,7 @@ class Pipeline(threading.Thread):
     def __init__(self, source, model, smoothing, recorder, publish, on_status, loop_file=False):
         super().__init__(name="ddd-pipeline", daemon=True)
         self.src, self.recorder, self.publish, self.on_status, self.loop_file = source, recorder, publish, on_status, loop_file
-        self.proc = Processor(model, smoothing, recorder, runner_for(model, smoothing))
+        self.proc = Processor(model, smoothing, recorder, runner_for(model, smoothing), still=source.still)
         self._stop = threading.Event()
         self._resume = threading.Event()
         self._resume.set()

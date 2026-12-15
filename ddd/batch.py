@@ -26,7 +26,7 @@ def run(source_arg: str, model_arg: str, out: Path, smoothing=config.SmoothingCo
         raise SystemExit("batch mode needs a video file")
     model = Model(model_arg, crop)
     rec = Recorder(out, src, model, smoothing, mode="batch")
-    proc = Processor(model, smoothing, rec, runner_for(model, smoothing, live=False))
+    proc = Processor(model, smoothing, rec, runner_for(model, smoothing, live=False), still=src.still)
     t0, n, infer_total = time.perf_counter(), 0, 0.0
     try:
         while True:

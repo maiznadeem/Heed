@@ -256,3 +256,100 @@ def test_docs_example_model_json_parses():
     c = fuse_config(meta)
     assert c["student"] == ["fuse_student_k0.onnx", "fuse_student_k1.onnx"] and c["tau"] == 0.97 and c["face"]["facex"] == "driver_clip.onnx"
     assert alert_threshold(meta) == 0.8 and class_info(meta)["tones"] == TONES7
+
+
+# ------------------------------------------------------------------------------------------------------------- stills
+def spy_runner(student_fn, tau=0.97):
+    """A FuseRunner that keeps every scored strip and every (x, ok) the student saw, with the probabilities it gave."""
+    r, seen = runner(student_fn, tau), []
+    score = r.student
+    r.student = lambda x, ok: seen.append((x.copy(), ok.copy(), score(x, ok))) or seen[-1][2]
+    moment, r.scored = r._moment, []
+    r._moment = lambda strip, x, ok: r.scored.append(strip) or moment(strip, x, ok)
+    return r, seen
+
+
+def hashed(x, ok):
+    """A student whose probabilities depend on every bit of x and ok (so equal outputs mean equal inputs)."""
+    v = np.frombuffer(x.tobytes() + ok.tobytes(), np.uint8).astype(np.float64)
+    p = np.abs(np.sin(np.arange(1, 8) * (1 + v @ np.cos(np.arange(len(v)) * 0.001))))
+    return p / p.sum()
+
+
+def test_fuse_photo_one_strip_of_nine_copies_at_t0():
+    frame = np.random.default_rng(1).uniform(0, 255, (6, 8, 3)).astype(np.float32)
+    r, seen = spy_runner(lambda x, ok: DIS)
+    o = r.photo(frame, {"shown": 0})
+    assert o["moments"] == [{"t": 0.0, "s": round(0.97 / 0.98, 5), "tiles": 9, "student_alert": True, "app_alert": False,
+                             "alert": True, "name": 2}]
+    assert o["alert"] and o["source"] == "student" and o["name"] == 2 and o["t_moment"] == 0.0
+    (strip,) = r.scored
+    tile = r._prep((frame, None, False, 0))
+    assert strip.t == 0.0 and len(strip.items) == TILES and all(i is strip.items[0] for i in strip.items)
+    assert strip.items[0][1:] == tile[1:] and np.array_equal(strip.items[0][0], tile[0])
+    (x, ok, _), = seen
+    assert ok.all() and all(np.array_equal(x[k], tile[0]) for k in range(TILES))
+    again = r.photo(frame, {"shown": 0})                       # a looped still: scored once, no second moment
+    assert again["moments"] == [] and again["t_moment"] == 0.0 and len(seen) == 1
+
+
+def test_fuse_photo_equals_video_strip_of_nine_copies():
+    frame = np.random.default_rng(2).uniform(0, 255, (6, 8, 3)).astype(np.float32)
+    for shown in (0, 4):                                       # the app attentive, then the app alerting (it names the moment)
+        photo, ps = spy_runner(hashed, tau=0.2)
+        video, vs = spy_runner(hashed, tau=0.2)
+        (mp,) = photo.photo(frame, {"shown": shown})["moments"]
+        mv = [m for k in range(10) for m in video.step(frame, k * 0.25, {"shown": shown})["moments"]]
+        full = [i for i, m in enumerate(mv) if m["tiles"] == TILES]
+        assert full and mv[full[0]]["t"] == 1.0                # the video moment whose 9 tiles are all this frame
+        assert {**mp, "t": None} == {**mv[full[0]], "t": None}
+        (xp, okp, pp), (xv, okv, pv) = ps[0], vs[full[0]]
+        assert xp.tobytes() == xv.tobytes() and okp.tobytes() == okv.tobytes()
+        assert pp.tobytes() == pv.tobytes()                    # bit-for-bit on the student's probabilities
+
+
+def test_processor_still_with_fuse(tmp_path):
+    from test_record import FakeModel, FakeSource
+    from ddd.core import Processor
+    from ddd.record import Recorder
+    model, cfg = FakeModel(alert_threshold=0.8, fuse={"student": "k.onnx", "tau": 0.97}), SmoothingConfig()
+    frame = np.zeros((4, 4, 3), np.uint8)
+    one = Processor(model, cfg, Recorder(tmp_path / "s", FakeSource(), model, cfg, mode="batch"), runner(lambda x, ok: ATT),
+                    still=True).step(frame, 0.0, 0)
+    assert [m["t"] for m in one["fuse"]["moments"]] == [0.0] and one["fuse"]["moments"][0]["tiles"] == 9
+    vid = Processor(model, cfg, Recorder(tmp_path / "v", FakeSource(), model, cfg, mode="batch"), runner(lambda x, ok: ATT))
+    states = [vid.step(frame, k / 10, k) for k in range(5)]   # a multi-frame source: no extra moment, none before t + 1 s
+    assert all(s["fuse"]["moments"] == [] for s in states)
+    ref = runner(lambda x, ok: ATT)
+    assert [s["fuse"] for s in states] == [ref.step(frame, k / 10, s) for k, s in enumerate(states)]
+
+
+def test_processor_still_without_fuse_unchanged(tmp_path):
+    from test_record import FakeModel, FakeSource
+    from ddd.core import Processor
+    from ddd.record import Recorder
+    cfg = SmoothingConfig()
+    for extra in ({}, {"alert_threshold": 0.8}):
+        model = FakeModel(**extra)
+        a = Processor(model, cfg, Recorder(tmp_path / f"a{len(extra)}", FakeSource(), model, cfg, mode="batch"))
+        b = Processor(model, cfg, Recorder(tmp_path / f"b{len(extra)}", FakeSource(), model, cfg, mode="batch"), still=True)
+        drop = lambda s: {k: v for k, v in s.items() if k != "fps"}
+        assert drop(a.step(None, 0.0, 0)) == drop(b.step(None, 0.0, 0))
+        assert "fuse" not in b.step(None, 0.1, 1)
+
+
+def test_open_source_still_flag(tmp_path):
+    import cv2
+    from ddd.source import open_source
+    for name in ("p.jpg", "p.png"):
+        cv2.imwrite(str(tmp_path / name), np.full((48, 64, 3), 100, np.uint8))
+    w = cv2.VideoWriter(str(tmp_path / "v.avi"), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+    for k in range(5):
+        w.write(np.full((48, 64, 3), 40 * k, np.uint8))
+    w.release()
+    got = {}
+    for name in ("p.jpg", "p.png", "v.avi"):
+        s = open_source(str(tmp_path / name))
+        got[name] = s.still
+        s.release()
+    assert got == {"p.jpg": True, "p.png": True, "v.avi": False}
