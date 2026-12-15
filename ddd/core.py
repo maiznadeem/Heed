@@ -13,7 +13,7 @@ class Processor:
     def __init__(self, model, smoothing: SmoothingConfig, recorder: Recorder, fuse=None, still: bool = False):
         """fuse: an optional ddd.fuse runner (FUSE or FUSE_V, see ddd.fuse.runner_for); its output goes to state[fuse.key].
         None (the default) = the app alone, records unchanged. still: the source is one picture; a runner with photo() (FUSE)
-        then scores it as one strip of 9 copies instead of waiting for strips that never complete."""
+        then scores it as one strip with only its middle tile instead of waiting for strips that never complete."""
         self.model, self.recorder, self.fuse, self.still = model, recorder, fuse, still
         th = alert_threshold(model.meta)
         self.smoother = Smoother(smoothing, model.info["tones"] if th is not None else None, th)

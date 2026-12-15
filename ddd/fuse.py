@@ -234,12 +234,15 @@ class FuseRunner(StripRunner):
         return self._now(state, [self._moment(strip, x, ok) for strip, x, ok in self.strips(frame, t, state)])
 
     def photo(self, frame, state: dict) -> dict:
-        """A still: ONE strip of 9 copies of its tile (the scoreboard's photo convention), scored once and stamped t = 0, so the
-        decision is the one a video strip whose 9 tiles are this frame gets. Later calls (a looped still) add no moment."""
+        """A still: ONE strip whose only tile is the middle one (tile MID = this frame, the other 8 missing, as a video strip
+        with no frame near those grid times has them), scored once and stamped t = 0. This is how the scoreboard scored
+        photos. Later calls (a looped still) add no moment."""
         moments = []
         if not self.photo_done:
             self.photo_done = True
-            strip = Strip(0.0, [self._prep(self._payload(frame, state))] * TILES, 0.0)
+            items = [None] * TILES
+            items[MID] = self._prep(self._payload(frame, state))
+            strip = Strip(0.0, items, 0.0)
             x, ok = self._x(strip)
             if ok.any():
                 moments.append(self._moment(strip, x, ok))

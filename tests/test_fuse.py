@@ -276,34 +276,42 @@ def hashed(x, ok):
     return p / p.sum()
 
 
-def test_fuse_photo_one_strip_of_nine_copies_at_t0():
+
+
+def mid_only(strip_items):
+    """Only the middle tile has a token (a video slot pushed with no frame holds (None, app, class); a still's holds None)."""
+    return [k for k, i in enumerate(strip_items) if i is not None and i[0] is not None] == [MID]
+
+
+def test_fuse_photo_one_strip_mid_tile_only_at_t0():
     frame = np.random.default_rng(1).uniform(0, 255, (6, 8, 3)).astype(np.float32)
     r, seen = spy_runner(lambda x, ok: DIS)
     o = r.photo(frame, {"shown": 0})
-    assert o["moments"] == [{"t": 0.0, "s": round(0.97 / 0.98, 5), "tiles": 9, "student_alert": True, "app_alert": False,
+    assert o["moments"] == [{"t": 0.0, "s": round(0.97 / 0.98, 5), "tiles": 1, "student_alert": True, "app_alert": False,
                              "alert": True, "name": 2}]
     assert o["alert"] and o["source"] == "student" and o["name"] == 2 and o["t_moment"] == 0.0
     (strip,) = r.scored
     tile = r._prep((frame, None, False, 0))
-    assert strip.t == 0.0 and len(strip.items) == TILES and all(i is strip.items[0] for i in strip.items)
-    assert strip.items[0][1:] == tile[1:] and np.array_equal(strip.items[0][0], tile[0])
+    assert strip.t == 0.0 and len(strip.items) == TILES and mid_only(strip.items)
+    assert strip.items[MID][1:] == tile[1:] and np.array_equal(strip.items[MID][0], tile[0])
     (x, ok, _), = seen
-    assert ok.all() and all(np.array_equal(x[k], tile[0]) for k in range(TILES))
+    assert ok.tolist() == [k == MID for k in range(TILES)] and np.array_equal(x[MID], tile[0])
+    assert not x[np.arange(TILES) != MID].any()                # the missing tiles go to the student as zeros, masked
     again = r.photo(frame, {"shown": 0})                       # a looped still: scored once, no second moment
     assert again["moments"] == [] and again["t_moment"] == 0.0 and len(seen) == 1
 
 
-def test_fuse_photo_equals_video_strip_of_nine_copies():
+def test_fuse_photo_equals_video_strip_with_only_the_middle_slot():
     frame = np.random.default_rng(2).uniform(0, 255, (6, 8, 3)).astype(np.float32)
     for shown in (0, 4):                                       # the app attentive, then the app alerting (it names the moment)
         photo, ps = spy_runner(hashed, tau=0.2)
         video, vs = spy_runner(hashed, tau=0.2)
         (mp,) = photo.photo(frame, {"shown": shown})["moments"]
-        mv = [m for k in range(10) for m in video.step(frame, k * 0.25, {"shown": shown})["moments"]]
-        full = [i for i, m in enumerate(mv) if m["tiles"] == TILES]
-        assert full and mv[full[0]]["t"] == 1.0                # the video moment whose 9 tiles are all this frame
-        assert {**mp, "t": None} == {**mv[full[0]], "t": None}
-        (xp, okp, pp), (xv, okv, pv) = ps[0], vs[full[0]]
+        mv = [m for k in range(TILES) for m in video.step(frame if k == MID else None, k * 0.25, {"shown": shown})["moments"]]
+        at = [i for i, m in enumerate(mv) if m["t"] == MID * 0.25]
+        assert len(at) == 1 and mv[at[0]]["tiles"] == 1 and mid_only(video.scored[at[0]].items)
+        assert {**mp, "t": None} == {**mv[at[0]], "t": None}
+        (xp, okp, pp), (xv, okv, pv) = ps[0], vs[at[0]]
         assert xp.tobytes() == xv.tobytes() and okp.tobytes() == okv.tobytes()
         assert pp.tobytes() == pv.tobytes()                    # bit-for-bit on the student's probabilities
 
@@ -316,7 +324,7 @@ def test_processor_still_with_fuse(tmp_path):
     frame = np.zeros((4, 4, 3), np.uint8)
     one = Processor(model, cfg, Recorder(tmp_path / "s", FakeSource(), model, cfg, mode="batch"), runner(lambda x, ok: ATT),
                     still=True).step(frame, 0.0, 0)
-    assert [m["t"] for m in one["fuse"]["moments"]] == [0.0] and one["fuse"]["moments"][0]["tiles"] == 9
+    assert [m["t"] for m in one["fuse"]["moments"]] == [0.0] and one["fuse"]["moments"][0]["tiles"] == 1
     vid = Processor(model, cfg, Recorder(tmp_path / "v", FakeSource(), model, cfg, mode="batch"), runner(lambda x, ok: ATT))
     states = [vid.step(frame, k / 10, k) for k in range(5)]   # a multi-frame source: no extra moment, none before t + 1 s
     assert all(s["fuse"]["moments"] == [] for s in states)
@@ -338,6 +346,18 @@ def test_processor_still_without_fuse_unchanged(tmp_path):
         assert "fuse" not in b.step(None, 0.1, 1)
 
 
+# ------------------------------------------------------------------------------------------------------- still decoding
+def imdecode(p):
+    """The scoreboard's / training store's photo reader for 8-bit files: cv2.imdecode on the file bytes, IMREAD_COLOR."""
+    import cv2
+    return cv2.imdecode(np.fromfile(str(p), np.uint8), cv2.IMREAD_COLOR)
+
+
+def photo(rng, h=48, w=64):
+    import cv2
+    return cv2.GaussianBlur(rng.integers(0, 256, (h, w, 3), np.uint8), (5, 5), 2)
+
+
 def test_open_source_still_flag(tmp_path):
     import cv2
     from ddd.source import open_source
@@ -353,3 +373,81 @@ def test_open_source_still_flag(tmp_path):
         got[name] = s.still
         s.release()
     assert got == {"p.jpg": True, "p.png": True, "v.avi": False}
+
+
+def test_still_decodes_like_read_image(tmp_path):
+    import cv2
+    from ddd.source import open_source
+    rng = np.random.default_rng(5)
+    for name, params in (("130.jpeg", [cv2.IMWRITE_JPEG_QUALITY, 80]), ("a.jpg", [cv2.IMWRITE_JPEG_QUALITY, 95]), ("b.png", [])):
+        cv2.imwrite(str(tmp_path / name), photo(rng, 60, 100), params)
+    cv2.imwrite(str(tmp_path / "131.jpeg"), photo(rng, 60, 100))         # a numbered sibling: never part of the still
+    for name in ("130.jpeg", "a.jpg", "b.png"):
+        s = open_source(str(tmp_path / name))
+        ok, f = s.cap.read()
+        assert s.still and ok and f.dtype == np.uint8 and f.tobytes() == imdecode(tmp_path / name).tobytes()
+        assert (s.width, s.height, s.frame_count, s.fps) == (100, 60, 1, 30.0)
+        assert s.cap.read() == (False, None) and not s.cap.grab()       # one frame per pass
+        s.rewind()
+        ok2, f2 = s.cap.read()                                         # a looped still: the same frame again
+        assert ok2 and f2.tobytes() == f.tobytes()
+        s.release()
+
+
+def test_still_16bit_tif_stretch(tmp_path):
+    import cv2
+    from ddd.source import open_source
+    a = (np.random.default_rng(6).uniform(0, 4000, (40, 50))).astype(np.uint16)
+    cv2.imwrite(str(tmp_path / "ir.tif"), a)
+    lo, hi = np.percentile(a.astype(np.float32), (1, 99))
+    g = np.clip((a.astype(np.float32) - lo) / max(hi - lo, 1e-6) * 255, 0, 255).astype(np.uint8)
+    s = open_source(str(tmp_path / "ir.tif"))
+    ok, f = s.cap.read()
+    s.release()
+    assert s.still and ok and f.shape == (40, 50, 3) and all(np.array_equal(f[:, :, c], g) for c in range(3))
+
+
+def test_video_decoding_unchanged(tmp_path):
+    import cv2
+    from ddd.source import open_source
+    w = cv2.VideoWriter(str(tmp_path / "v.avi"), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+    rng = np.random.default_rng(7)
+    for _ in range(4):
+        w.write(photo(rng))
+    w.release()
+    s, ref = open_source(str(tmp_path / "v.avi")), cv2.VideoCapture(str(tmp_path / "v.avi"))
+    assert isinstance(s.cap, cv2.VideoCapture) and not s.still and s.fps == ref.get(cv2.CAP_PROP_FPS)
+    for _ in range(5):
+        (a_ok, a), (b_ok, b) = s.cap.read(), ref.read()
+        assert a_ok == b_ok and (not a_ok or a.tobytes() == b.tobytes())
+    s.release()
+    ref.release()
+
+
+def test_batch_still_app_and_fuse_see_the_read_image_frame(tmp_path, monkeypatch):
+    """ddd.batch on a JPEG still: one frame, the app model and the FUSE token both get read_image's frame, one 1-tile moment."""
+    import json
+    import cv2
+    import ddd.batch as B
+    from test_record import FakeModel
+    rng = np.random.default_rng(8)
+    cv2.imwrite(str(tmp_path / "130.jpeg"), photo(rng, 60, 100), [cv2.IMWRITE_JPEG_QUALITY, 80])
+    cv2.imwrite(str(tmp_path / "131.jpeg"), photo(rng, 60, 100))
+    seen = {"model": [], "token": []}
+
+    class Seeing(FakeModel):
+        def infer(self, frame):
+            seen["model"].append(frame.copy())
+            return super().infer(frame)
+
+    model = Seeing(alert_threshold=0.8, fuse={"student": "k.onnx", "tau": 0.97})
+    tokens = FakeTokenSource(lambda f: seen["token"].append(f.copy()) or np.full(D, float(np.mean(f)), np.float32))
+    monkeypatch.setattr(B, "Model", lambda arg, crop=None: model)
+    monkeypatch.setattr(B, "runner_for", lambda m, s, live=True: FuseRunner(tokens, FakeStudent(lambda x, ok: DIS), TONES7, 0.97))
+    folder = B.run(str(tmp_path / "130.jpeg"), "fake", tmp_path / "out", progress=False)
+    rows = [json.loads(l) for l in (folder / "frames.jsonl").read_text(encoding="utf-8").splitlines()]
+    ref = imdecode(tmp_path / "130.jpeg")
+    assert len(rows) == 1 and len(seen["model"]) == 1 and len(seen["token"]) == 1
+    assert seen["model"][0].tobytes() == ref.tobytes() and seen["token"][0].tobytes() == ref.tobytes()
+    (m,) = rows[0]["fuse"]["moments"]
+    assert m["t"] == 0.0 and m["tiles"] == 1 and m["student_alert"]
