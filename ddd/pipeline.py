@@ -1,4 +1,7 @@
-"""The live pipeline thread: read frame -> preprocess -> infer -> smooth -> record -> publish (state + JPEG)."""
+"""The live pipeline thread: read frame -> preprocess -> infer -> smooth -> record -> publish (state + JPEG).
+
+A still (one picture) plays as --loop plays it, for ddd.smoothing.still_frames frames even without --loop, and none of them is
+skipped when inference lags: the smoother's hold runs and the last frame shows the app's decision."""
 import logging
 import threading
 import time
@@ -8,6 +11,7 @@ import cv2
 from . import config
 from .fuse import runner_for
 from .core import Processor
+from .smoothing import still_frames
 
 log = logging.getLogger("ddd")
 
@@ -27,6 +31,7 @@ class Pipeline(threading.Thread):
         super().__init__(name="ddd-pipeline", daemon=True)
         self.src, self.recorder, self.publish, self.on_status, self.loop_file = source, recorder, publish, on_status, loop_file
         self.proc = Processor(model, smoothing, recorder, runner_for(model, smoothing), still=source.still)
+        self.hold = still_frames(smoothing, source.fps) if source.still else 0   # a still replays until its hold has run
         self._stop = threading.Event()
         self._resume = threading.Event()
         self._resume.set()
@@ -92,7 +97,7 @@ class Pipeline(threading.Thread):
             lag = time.perf_counter() - target
             if lag < 0 and self._stop.wait(-lag):
                 break
-            if lag > period:   # inference could not keep up: skip this frame and say so in the record
+            if lag > period and not self.src.still:   # inference could not keep up: skip this frame and say so in the record
                 ok, frame = cap.grab(), None
                 if ok:
                     self.recorder.skip(loop_n, src_frame, consumed / fps)
@@ -101,7 +106,7 @@ class Pipeline(threading.Thread):
             else:
                 ok, frame = cap.read()
             if not ok:
-                if self.loop_file and src_frame > 0:
+                if (self.loop_file or consumed < self.hold) and src_frame > 0:
                     self.src.rewind(); loop_n += 1; src_frame = 0
                     continue
                 break

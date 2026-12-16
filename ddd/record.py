@@ -1,10 +1,10 @@
 """The per-frame session record the film is cut from.
 
 <out>/<YYYYMMDD-HHMMSS>-<source>[-2, -3, ... when that name is taken]/
-  session.json   model JSON + onnx sha256, source, smoothing and crop config, app commit, runtime, start/end,
+  session.json   model JSON + onnx sha256, source (a still: + still_frames), smoothing and crop config, app commit, runtime, start/end,
                  alert_threshold (alert mode only), fuse / fusev (the model JSON's block, parsed, only when it has one)
   frames.jsonl   one line per processed frame (the same state the page receives; p_distracted in alert mode only,
-                 fuse / fusev with FUSE / FUSE_V only)
+                 fuse / fusev with FUSE / FUSE_V only); a still has still_frames lines, all src_frame 0, the last one decides
   events.json    every change of the shown state
   camera.mp4     camera sources only: the raw frames, frame k = src_frame k in frames.jsonl
 """
@@ -21,6 +21,7 @@ from . import config
 from .fuse import fuse_config
 from .fusev import fusev_config
 from .model import alert_threshold
+from .smoothing import still_frames
 
 
 def app_commit() -> str:
@@ -59,6 +60,8 @@ class Recorder:
             "runtime": model.runtime_info(),
             "opencv": cv2.__version__,
         }
+        if getattr(source, "still", False):   # fed this many times at src_frame 0 (ddd.smoothing.still_frames); the last row decides
+            self.session["source"]["still_frames"] = still_frames(smoothing, source.fps)
         if (th := alert_threshold(model.meta)) is not None:
             self.session["alert_threshold"] = th
         for key, parse in (("fuse", fuse_config), ("fusev", fusev_config)):

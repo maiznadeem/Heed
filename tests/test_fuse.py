@@ -6,7 +6,7 @@ import pytest
 from ddd.config import CropConfig, SmoothingConfig
 from ddd.fuse import (D, FACE_FILES, MID, TILES, AppTokenSource, FakeStudent, FakeTokenSource, FuseRunner, MeanStudent,
                       StripBuffer, fuse_config, runner_for, share)
-from ddd.smoothing import NOT_SURE
+from ddd.smoothing import NOT_SURE, still_frames
 
 TONES7 = ["ok", "phone", "warn", "warn", "warn", "warn", "idle"]
 ATT = [0.90, 0.02, 0.02, 0.02, 0.02, 0.01, 0.01]       # s = 0.0909
@@ -425,7 +425,7 @@ def test_video_decoding_unchanged(tmp_path):
 
 
 def test_batch_still_app_and_fuse_see_the_read_image_frame(tmp_path, monkeypatch):
-    """ddd.batch on a JPEG still: one frame, the app model and the FUSE token both get read_image's frame, one 1-tile moment."""
+    """ddd.batch on a JPEG still: the app model and the FUSE token both get read_image's frame once, one 1-tile moment."""
     import json
     import cv2
     import ddd.batch as B
@@ -447,7 +447,129 @@ def test_batch_still_app_and_fuse_see_the_read_image_frame(tmp_path, monkeypatch
     folder = B.run(str(tmp_path / "130.jpeg"), "fake", tmp_path / "out", progress=False)
     rows = [json.loads(l) for l in (folder / "frames.jsonl").read_text(encoding="utf-8").splitlines()]
     ref = imdecode(tmp_path / "130.jpeg")
-    assert len(rows) == 1 and len(seen["model"]) == 1 and len(seen["token"]) == 1
+    assert len(rows) == still_frames(SmoothingConfig(), 30.0) and len(seen["model"]) == 1 and len(seen["token"]) == 1
     assert seen["model"][0].tobytes() == ref.tobytes() and seen["token"][0].tobytes() == ref.tobytes()
     (m,) = rows[0]["fuse"]["moments"]
-    assert m["t"] == 0.0 and m["tiles"] == 1 and m["student_alert"]
+    assert m["t"] == 0.0 and m["tiles"] == 1 and m["student_alert"] and all(r["fuse"]["moments"] == [] for r in rows[1:])
+
+
+# ------------------------------------------------------------------------------------------------------- a still's hold
+class Const:
+    """FakeModel (test_record) with constant probabilities, counting its inferences."""
+    def __new__(cls, probs, **extra):
+        from test_record import FakeModel
+
+        class M(FakeModel):
+            calls = 0
+
+            def infer(self, frame):
+                M.calls += 1
+                return np.asarray(probs, np.float64), 1.0
+        return M(**extra)
+
+
+def batch_still(tmp_path, monkeypatch, probs, student=None, smoothing=SmoothingConfig(), name="p.jpg"):
+    """ddd.batch.run on a JPEG still with a constant-probability model; student = None runs the app alone (no fuse block)."""
+    import cv2
+    import ddd.batch as B
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(tmp_path / name), photo(np.random.default_rng(9), 60, 100))
+    extra = {"alert_threshold": 0.8} | ({"fuse": {"student": "k.onnx", "tau": 0.97}} if student else {})
+    model, seen = Const(probs, **extra), []
+    monkeypatch.setattr(B, "Model", lambda arg, crop=None: model)
+    if student:
+        stu = FakeStudent(lambda x, ok: seen.append(1) or student)
+        monkeypatch.setattr(B, "runner_for", lambda m, s, live=True: FuseRunner(FakeTokenSource(), stu, TONES7, 0.97))
+    folder = B.run(str(tmp_path / name), "fake", tmp_path / "out", smoothing=smoothing, progress=False)
+    rows = [json.loads(l) for l in (folder / "frames.jsonl").read_text(encoding="utf-8").splitlines()]
+    return rows, json.loads((folder / "session.json").read_text(encoding="utf-8")), type(model).calls, len(seen)
+
+
+APP_DIS = [0.02, 0.97, 0.01, 0, 0, 0, 0]       # the app: phone, distracted share 0.98 >= 0.8
+
+
+def test_still_frames_rule():
+    from ddd.smoothing import still_frames
+    assert still_frames(SmoothingConfig(), 30.0) == 17                                  # 0.5 s: t = 0 .. 16/30 = 0.533 s
+    assert still_frames(SmoothingConfig(min_hold=0.3, name_hold=0.2), 30.0) == 17       # the hold is min_hold + name_hold
+    assert still_frames(SmoothingConfig(min_hold=1.0, name_hold=0.5), 30.0) == 47
+    assert still_frames(SmoothingConfig(), 29.97) == 16 and still_frames(SmoothingConfig(), 10.0) == 7
+    for cfg, fps in ((SmoothingConfig(), 30.0), (SmoothingConfig(min_hold=0.7, name_hold=0.3), 25.0),
+                     (SmoothingConfig(), 29.97), (SmoothingConfig(min_hold=0.0), 30.0)):
+        n, hold = still_frames(cfg, fps), cfg.min_hold + cfg.name_hold
+        assert (n - 1) / fps > hold and (n - 2) / fps <= hold + 1e-9                  # the last frame is the first one past it
+
+
+def test_photo_alerts_with_the_apps_class_fuse_off(tmp_path, monkeypatch):
+    """(a) FUSE off: a single photo now reaches the app's decision (before: one row, shown NOT_SURE, no alert)."""
+    rows, session, infers, _ = batch_still(tmp_path, monkeypatch, APP_DIS)
+    assert len(rows) == session["source"]["still_frames"] == 17 and infers == 1
+    assert [r["src_frame"] for r in rows] == [0] * 17 and rows[-1]["t"] == round(16 / 30, 5)
+    assert rows[0]["shown"] == NOT_SURE and rows[14]["shown"] == NOT_SURE and rows[15]["shown"] == 1 == rows[-1]["shown"]
+    assert all("fuse" not in r for r in rows) and [r["event"]["class"] for r in rows if r["event"]] == [1]
+    assert session["frames_processed"] == 17 and session["mean_infer_ms"] == 1.0
+
+
+def test_photo_alerts_with_the_apps_class_fuse_on(tmp_path, monkeypatch):
+    """(b) FUSE on: the same alert, named with the app's class; the student moment is made exactly once."""
+    for k, student in enumerate((ATT, DIS)):                   # DIS: the student alerts too and would name eat_drink (2)
+        rows, session, infers, scored = batch_still(tmp_path / str(k), monkeypatch, APP_DIS, student)
+        last = rows[-1]["fuse"]
+        assert len(rows) == 17 and infers == 1 and scored == 1
+        assert sum(len(r["fuse"]["moments"]) for r in rows) == 1 and len(rows[0]["fuse"]["moments"]) == 1
+        assert rows[-1]["shown"] == 1 and last["alert"] and last["source"] == "app" and last["name"] == 1
+        assert last["t_moment"] == 0.0 and last["s"] == round(share(np.array(student)), 5)
+    rows, *_ = batch_still(tmp_path / "student", monkeypatch, [0.9, 0.04, 0.02, 0.01, 0.01, 0.01, 0.01], DIS)
+    assert rows[-1]["shown"] == 0 and rows[-1]["fuse"] | {"moments": []} == {
+        "alert": True, "source": "student", "name": 2, "s": round(share(np.array(DIS)), 5), "t_moment": 0.0, "moments": []}
+
+
+def test_attentive_photo_no_alert_either_way(tmp_path, monkeypatch):
+    """(c) constant attentive probabilities: no alert with FUSE off or on (the app shows attentive once the hold has run)."""
+    att = [0.95, 0.01, 0.01, 0.01, 0.01, 0.005, 0.005]
+    rows, *_ = batch_still(tmp_path / "off", monkeypatch, att)
+    assert rows[-1]["shown"] == 0 and [r["event"]["class"] for r in rows if r["event"]] == [0]
+    rows, _, _, scored = batch_still(tmp_path / "on", monkeypatch, att, ATT)
+    assert rows[-1]["shown"] == 0 and scored == 1 and not any(r["fuse"]["alert"] for r in rows)
+
+
+def test_still_hold_uses_the_callers_smoothing(tmp_path, monkeypatch):
+    """(e) the frames fed = still_frames of the smoothing config in use, at the still's fps (30)."""
+    cfg = SmoothingConfig(min_hold=1.0, name_hold=0.5)
+    rows, session, infers, _ = batch_still(tmp_path, monkeypatch, APP_DIS, smoothing=cfg)
+    assert len(rows) == session["source"]["still_frames"] == still_frames(cfg, 30.0) == 47 and infers == 1
+    assert rows[29]["shown"] == NOT_SURE and rows[30]["shown"] == 1 == rows[-1]["shown"]   # min_hold 1 s = frame 30
+
+
+def test_video_batch_unchanged_no_extra_frames(tmp_path, monkeypatch):
+    """(d) a video file: every frame once, src_frame = frame index, t = index / fps, no still_frames, one inference a frame."""
+    import cv2
+    import ddd.batch as B
+    w = cv2.VideoWriter(str(tmp_path / "v.avi"), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+    rng = np.random.default_rng(10)
+    for _ in range(6):
+        w.write(photo(rng))
+    w.release()
+    model = Const(APP_DIS, alert_threshold=0.8)
+    monkeypatch.setattr(B, "Model", lambda arg, crop=None: model)
+    folder = B.run(str(tmp_path / "v.avi"), "fake", tmp_path / "out", progress=False)
+    rows = [json.loads(l) for l in (folder / "frames.jsonl").read_text(encoding="utf-8").splitlines()]
+    session = json.loads((folder / "session.json").read_text(encoding="utf-8"))
+    assert len(rows) == 6 == type(model).calls and [r["src_frame"] for r in rows] == list(range(6))
+    assert [r["t"] for r in rows] == [k / 10 for k in range(6)] and "still_frames" not in session["source"]
+    assert rows[4]["shown"] == NOT_SURE and rows[5]["shown"] == 1            # the video's own hold: 0.5 s = frame 5
+
+
+def test_live_pipeline_still_holds_without_loop(tmp_path):
+    """The live pipeline on a still without --loop: still_frames frames, none skipped, the last one shows the app's class."""
+    import cv2
+    from ddd.pipeline import Pipeline
+    from ddd.record import Recorder
+    from ddd.source import open_source
+    cv2.imwrite(str(tmp_path / "p.png"), photo(np.random.default_rng(11)))
+    src, model, cfg = open_source(str(tmp_path / "p.png")), Const(APP_DIS, alert_threshold=0.8), SmoothingConfig()
+    rec, got = Recorder(tmp_path / "out", src, model, cfg, mode="live"), []
+    pipe = Pipeline(src, model, cfg, rec, lambda state, jpeg: got.append(state), lambda s: None)
+    pipe.run()                                              # in this thread: 17 frames paced at 30 fps, then "ended"
+    assert pipe.status == "ended" and len(got) == 17 and type(model).calls == 1 and not rec.skipped
+    assert [s["src_frame"] for s in got] == [0] * 17 and got[-1]["shown"] == 1 and got[14]["shown"] == NOT_SURE

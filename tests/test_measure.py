@@ -108,6 +108,19 @@ def test_looped_session_scores_the_first_pass_only(tmp_path):
     assert "13 frames after the first pass not scored (--loop)" in md and "Only the first pass" in md
 
 
+def test_still_session_scores_its_last_row_only(tmp_path):
+    # a photo: fed still_frames (17) times at src_frame 0 for the smoother's hold; only the held decision (last row) counts
+    d = tmp_path / "s" / "20260101-000000-p"
+    write_session(d, "p.jpg", 30, [(1, -1)] * 15 + [(1, 1)] * 2, src_frames=[0] * 17)
+    session = json.loads((d / "session.json").read_text(encoding="utf-8"))
+    session["source"]["still_frames"] = 17
+    (d / "session.json").write_text(json.dumps(session), encoding="utf-8")
+    m = measure({"clips": [{"file": "p.jpg", "segments": [{"start_s": 0.0, "end_s": 1.0, "class": "c1"}]}]}, tmp_path / "s")
+    c1 = next(r for r in m["per_class"] if r["class"] == "c1")
+    assert m["frames_scored"] == 1 and c1["shown_hits"] == 1 and c1["shown_not_sure"] == 0
+    assert m["frames_after_first_pass"] == 0
+
+
 def test_unlooped_session_reports_nothing_left_out(result):
     assert result["frames_after_first_pass"] == 0 and "Only the first pass" not in to_markdown(result)
 

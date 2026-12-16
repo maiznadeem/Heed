@@ -333,6 +333,10 @@ uv run python -m ddd --source path/to/clip.mp4 --model models/standin_random --o
 
 Add `--loop` to play the clip over and over; `ddd.measure` scores only the first pass of a looped session.
 
+**On a photo** (any image file OpenCV reads): the same command. A photo has no time axis, so the app feeds it until the
+smoother's hold has run (`min_hold` + `name_hold` plus one frame: 17 frames at 30 fps, the model runs once) and then shows its
+decision, as `--loop` would. `ddd.batch` records those frames; `ddd.measure` scores the last one.
+
 **On a live camera** (camera index 0; the raw camera video is saved in the session folder as `camera.mp4`):
 
 ```bash

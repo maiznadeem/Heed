@@ -236,7 +236,7 @@ class FuseRunner(StripRunner):
     def photo(self, frame, state: dict) -> dict:
         """A still: ONE strip whose only tile is the middle one (tile MID = this frame, the other 8 missing, as a video strip
         with no frame near those grid times has them), scored once and stamped t = 0. This is how the scoreboard scored
-        photos. Later calls (a looped still) add no moment."""
+        photos. Later calls (the frames of the still's hold, or --loop) add no moment."""
         moments = []
         if not self.photo_done:
             self.photo_done = True

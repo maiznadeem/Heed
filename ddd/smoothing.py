@@ -12,6 +12,8 @@
   and switches within the group after the new class has led for `name_hold` seconds (0 = at once; each switch is an
   event). The shown confidence is the share that set the
   state: the distracted share for a distracted state, 1 minus it for ok.
+- A still (one picture) has no time axis, so the callers feed it `still_frames` times, at t = k / fps from 0: the state it
+  holds from t = 0 is shown on the last of them, as the live app with --loop shows it once the hold has run.
 """
 import math
 from dataclasses import dataclass, field
@@ -60,6 +62,12 @@ def alert_state(probs, tones: list[str], threshold: float) -> int:
     if den > 0 and ok and p_ok / den >= threshold:
         return top(ok)
     return NOT_SURE
+
+
+def still_frames(cfg: SmoothingConfig, fps: float) -> int:
+    """How many times a still is fed (t = k / fps from 0): up to the first frame past min_hold + name_hold, so a state held
+    from t = 0 is shown on the last frame. 0.5 s + 0 s at 30 fps: 17 frames, the last at t = 0.533 s."""
+    return math.floor((cfg.min_hold + cfg.name_hold) * fps + 1e-9) + 2
 
 
 def ema_alpha(dt: float, tau: float) -> float:
