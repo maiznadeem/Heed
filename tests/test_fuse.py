@@ -443,7 +443,7 @@ def test_batch_still_app_and_fuse_see_the_read_image_frame(tmp_path, monkeypatch
     model = Seeing(alert_threshold=0.8, fuse={"student": "k.onnx", "tau": 0.97})
     tokens = FakeTokenSource(lambda f: seen["token"].append(f.copy()) or np.full(D, float(np.mean(f)), np.float32))
     monkeypatch.setattr(B, "Model", lambda arg, crop=None: model)
-    monkeypatch.setattr(B, "runner_for", lambda m, s, live=True: FuseRunner(tokens, FakeStudent(lambda x, ok: DIS), TONES7, 0.97))
+    monkeypatch.setattr(B, "runner_for", lambda m, s, live=True, fps=None: FuseRunner(tokens, FakeStudent(lambda x, ok: DIS), TONES7, 0.97))
     folder = B.run(str(tmp_path / "130.jpeg"), "fake", tmp_path / "out", progress=False)
     rows = [json.loads(l) for l in (folder / "frames.jsonl").read_text(encoding="utf-8").splitlines()]
     ref = imdecode(tmp_path / "130.jpeg")
@@ -479,7 +479,7 @@ def batch_still(tmp_path, monkeypatch, probs, student=None, smoothing=SmoothingC
     monkeypatch.setattr(B, "Model", lambda arg, crop=None: model)
     if student:
         stu = FakeStudent(lambda x, ok: seen.append(1) or student)
-        monkeypatch.setattr(B, "runner_for", lambda m, s, live=True: FuseRunner(FakeTokenSource(), stu, TONES7, 0.97))
+        monkeypatch.setattr(B, "runner_for", lambda m, s, live=True, fps=None: FuseRunner(FakeTokenSource(), stu, TONES7, 0.97))
     folder = B.run(str(tmp_path / name), "fake", tmp_path / "out", smoothing=smoothing, progress=False)
     rows = [json.loads(l) for l in (folder / "frames.jsonl").read_text(encoding="utf-8").splitlines()]
     return rows, json.loads((folder / "session.json").read_text(encoding="utf-8")), type(model).calls, len(seen)

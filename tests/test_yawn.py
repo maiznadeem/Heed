@@ -175,6 +175,18 @@ def test_processor_record_with_yawn(tmp_path):
     assert [r["fuse"]["yawn"]["alert"] for r in rows] == [k >= 9 for k in range(40)]
 
 
+def test_photo_never_runs_the_cue():
+    """A still has no time axis: photo() never calls the cue; its state is OFF on every call, and it never alerts alone."""
+    calls = []
+    r = FuseRunner(FakeTokenSource(), FakeStudent(lambda x, ok: ATT), TONES7, 0.97,
+                   yawn=YawnCue(lambda frame, t_ms: calls.append(t_ms) or 0.9, fps=10.0, name=YAWN))
+    frame = np.zeros((2, 2, 3), np.float32)
+    out = [r.photo(frame, {"shown": NOT_SURE}) for _ in range(17)]
+    assert calls == [] and all(o["yawn"] == OFF and not o["alert"] and o["name"] == -1 for o in out)
+    assert [len(o["moments"]) for o in out] == [1] + [0] * 16
+    assert r.photo(frame, {"shown": 4})["source"] == "app"
+
+
 # --------------------------------------------------------------------------------------------------------------- config
 def test_fuse_config_yawn_entry():
     c = fuse_config({"fuse": {**BLOCK, "yawn": {"jaw_open": 0.5, "hold_s": 1.0}}})
