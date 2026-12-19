@@ -147,6 +147,46 @@ camera / file frame (t, BGR)
   (0 of 48 attentive clips). That set is posed, so it says nothing about naturalistic driving.
 - **Unit tests:** `tests/test_fuse.py`, `tests/test_face.py`, `tests/test_export_student.py` and `tests/test_fusev.py`.
 
+## The YAWN cue (optional, off)
+
+```
+alert now = app alert  OR  student alert  OR  yawn cue
+yawn cue  = jawOpen > 0.5 on every 100 ms grid sample of the last 1.0 s (10 samples in a row)
+```
+
+It is the published-cue rule from the dev scoreboard's card (CARD-PROVEN 2b: the open-source 1-1.4 s practice; the threshold
+is not proven). `ddd/yawn.py` computes it exactly as the card's signal extractor and rule engine did:
+
+- **Samples.** The absolute 100 ms grid. Grid time g ms takes the frame nearest to it: for a file, frame
+  `int(round(g / 1000 * fps))` (the extractor's expression, ties to the even frame); for a camera, the nearest frame by time.
+  A grid time whose frame is skipped has no sample.
+- **Face.** MediaPipe Face Landmarker on the full frame, VIDEO mode (timestamp = g), `num_faces` 2, blendshapes and
+  transformation matrixes on, default confidences. The driver is the face with the largest landmark box. jawOpen is its
+  blendshape, read at 4 decimals (the precision the rule was measured on).
+- **Timer.** A sample with no face, a closed jaw or a missing grid time ends the run. The cue alerts while the run is
+  >= 10 samples. The state at t is the sample at the last grid time <= t.
+- **Name.** The model's `yawn` class, when neither the app nor the student alerts. The per-grid `moments` are unchanged.
+- **Cost.** One more landmarker pass at 10 Hz on the full frame.
+
+Turn it on with a `yawn` entry in the `fuse` block (both keys optional; these are the defaults). The model's classes must
+include `yawn`:
+
+```json
+"fuse": {"student": [...], "tau": 0.97, "yawn": {"jaw_open": 0.5, "hold_s": 1.0}}
+```
+
+- Each frame's `state["fuse"]` then also has `yawn: {jaw_open, run_s, alert}` (`jaw_open` null without a face), and
+  `source` can be "yawn". session.json records the parsed entry.
+- **Without the entry nothing changes:** the same records, byte for byte, as before this cue (`tests/test_yawn.py`).
+- **What it measured (dev, not a ship result).** On the dev scoreboard, FUSE + this cue caught 27.9% of night-IR (NITYMED)
+  events against 3.9% for FUSE (+24.0 points [20.0, 28.3]) and 42.3% of yawns against 24.7% (+17.6 [14.5, 20.7]). It added no
+  false alert on the 2,362 strict attentive rows. That dev set has been used heavily; a ship decision needs the sealed test.
+- **The one known difference from the measured run.** The extractor started a fresh landmarker for each 60 s window before a
+  scored moment; the app runs one landmarker over the whole stream, so MediaPipe's tracking history can differ.
+- **Checks.** `tests/test_yawn.py` (timer edges, grid sampling at 15 / 30 fps, the OR and its names, off = byte-identical)
+  and `tests/test_yawn_parity.py` (the timer against the card's rule engine on synthetic jawOpen; it needs pandas and
+  `proven_rules.py`, else it skips).
+
 ## FUSE_V (experimental, off)
 
 ```
@@ -170,6 +210,7 @@ alert(t) = app alert(t)  OR  (student s(t) >= 0.50  AND  verifier p_yes(t) >= 0.
 |---|---|
 | `ddd/fuse.py` | StripBuffer, the TokenSource and StudentModel interfaces with fakes, AppTokenSource, OnnxStudent, MeanStudent, FuseRunner, fuse_config, runner_for |
 | `ddd/face.py` | the driver's face: YuNet, GEOM, the crops, MediaPipe LMK56, the FACEX tower (FaceTokens) |
+| `ddd/yawn.py` | the YAWN cue: GridSampler, JawTimer, MPJaw, YawnCue (on with the fuse block's `yawn` entry) |
 | `ddd/fusev.py` | FUSE_V (experimental): the verifier interface, AsyncVerifier, FuseV, FuseVRunner, fusev_config |
 | `ddd/model.py` | `with_outputs`; with a fuse or fusev block, W is a second output of the app session (`Model.feats`) |
 | `ddd/core.py` | `Processor(..., fuse=None)`: when a runner is given, `state[runner.key]` |

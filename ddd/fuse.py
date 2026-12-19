@@ -6,6 +6,8 @@
   training features' chain (W from the app model's own forward pass, the rest from ddd.face). Output: 7 probabilities over HEADS;
   with several fold models, the MEAN of their softmax probabilities. s = p_dis / (p_dis + p_attentive), p_dis = heads 1..5.
 - Name: the app's shown class when the app alerts, else the student's argmax among heads 1..5.
+- Optional YAWN cue (ddd.yawn, CARD-PROVEN 2b; only when the fuse block has a "yawn" entry): the "now" alert is app OR student
+  OR the cue, named "yawn" when only the cue alerts; the per-grid moments are unchanged.
 - No idle gate and no hold on the student channel (the strip already spans 2 s): the record carries each grid moment's
   decision exactly as the rule gives it.
 ddd.fusev builds the verifier variant (FUSE_V) on the same strip plumbing. See docs/FUSE-SHIP.md."""
@@ -221,22 +223,27 @@ class FuseRunner(StripRunner):
     - "moments": every grid moment decided on this frame (usually 0 or 1), each {t, s, tiles, student_alert, app_alert, alert,
       name}: the full FUSE decision for that moment, with the app's state of the frame at the moment's own tile (None when that
       tile has no frame; then alert = student_alert). This is the per-grid record.
-    - "alert", "source" ("app" | "student" | None), "name": what to show now = the app's state of this frame OR the latest
-      moment's student alert (which is 1 s old: the look-ahead); "s" and "t_moment" of that latest moment.
+    - "alert", "source" ("app" | "student" | "yawn" | None), "name": what to show now = the app's state of this frame OR the
+      latest moment's student alert (which is 1 s old: the look-ahead) OR the yawn cue's state at this frame; "s" and
+      "t_moment" of that latest moment.
+    - "yawn" (only with a yawn cue): the cue's state at this frame, {jaw_open, run_s, alert}. The name of a cue-only alert is
+      the app's "yawn" class (yawn.name).
     photo() is step() for a still (one picture, no time axis): see there."""
     key = "fuse"
 
-    def __init__(self, tokens, student, tones, tau: float, w_of=None):
+    def __init__(self, tokens, student, tones, tau: float, w_of=None, yawn=None):
         super().__init__(tokens, student, tones, w_of)
-        self.tau, self.last, self.photo_done = tau, None, False
+        self.tau, self.last, self.photo_done, self.yawn = tau, None, False, yawn
 
     def step(self, frame, t: float, state: dict) -> dict:
-        return self._now(state, [self._moment(strip, x, ok) for strip, x, ok in self.strips(frame, t, state)])
+        moments = [self._moment(strip, x, ok) for strip, x, ok in self.strips(frame, t, state)]
+        return self._now(state, moments, None if self.yawn is None else self.yawn.step(frame, t))
 
     def photo(self, frame, state: dict) -> dict:
         """A still: ONE strip whose only tile is the middle one (tile MID = this frame, the other 8 missing, as a video strip
         with no frame near those grid times has them), scored once and stamped t = 0. This is how the scoreboard scored
-        photos. Later calls (the frames of the still's hold, or --loop) add no moment."""
+        photos. Later calls (the frames of the still's hold, or --loop) add no moment. A yawn cue needs a time series, so
+        on a still it never runs and stays off (its state is ddd.yawn.OFF on every call)."""
         moments = []
         if not self.photo_done:
             self.photo_done = True
@@ -246,7 +253,10 @@ class FuseRunner(StripRunner):
             x, ok = self._x(strip)
             if ok.any():
                 moments.append(self._moment(strip, x, ok))
-        return self._now(state, moments)
+        if self.yawn is None:
+            return self._now(state, moments)
+        from .yawn import OFF
+        return self._now(state, moments, dict(OFF))
 
     def _moment(self, strip: Strip, x, ok) -> dict:
         p = np.asarray(self.student(x, ok), np.float64)
@@ -259,14 +269,21 @@ class FuseRunner(StripRunner):
         self.last = (m, sname)
         return m
 
-    def _now(self, state: dict, moments: list) -> dict:
+    def _now(self, state: dict, moments: list, y: dict | None = None) -> dict:
         app = app_alert(state, self.tones)
         stu = self.last is not None and self.last[0]["student_alert"]
-        src = "app" if app else "student" if stu else None
-        name = int(state["shown"]) if app else self.last[1] if stu else -1
+        src = "app" if app else "student" if stu else "yawn" if y and y["alert"] else None
+        name = int(state["shown"]) if app else self.last[1] if stu else self.yawn.name if src == "yawn" else -1
         m = self.last[0] if self.last else {}
-        return {"alert": src is not None, "source": src, "name": name, "s": m.get("s"), "t_moment": m.get("t"),
-                "moments": moments}
+        out = {"alert": src is not None, "source": src, "name": name, "s": m.get("s"), "t_moment": m.get("t"),
+               "moments": moments}
+        if y is not None:                                # with a yawn cue only, so other records keep their shape
+            out["yawn"] = y
+        return out
+
+    def close(self):
+        if self.yawn is not None:
+            self.yawn.close()
 
 
 # ------------------------------------------------------------------------------------------------------------------ config
@@ -277,16 +294,32 @@ def _face_files(c: dict, block: str) -> dict:
     return {**FACE_FILES, **{k: str(v) for k, v in f.items()}}
 
 
+YAWN_KEYS = {"jaw_open": 0.5, "hold_s": 1.0}
+
+
+def yawn_config(y) -> dict:
+    """The fuse block's "yawn" entry -> {"jaw_open", "hold_s"} (CARD-PROVEN 2b's values by default)."""
+    from .yawn import hold_samples
+    if not isinstance(y, dict) or set(y) - set(YAWN_KEYS):
+        raise ValueError(f"fuse.yawn: an object with keys among {sorted(YAWN_KEYS)}, not {y!r}")
+    out = {k: y.get(k, v) for k, v in YAWN_KEYS.items()}
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in out.values()) or not 0 < out["jaw_open"] < 1:
+        raise ValueError(f"fuse.yawn: jaw_open in (0, 1) and hold_s a number, not {y!r}")
+    hold_samples(out["hold_s"])
+    return {k: float(v) for k, v in out.items()}
+
+
 def fuse_config(meta: dict) -> dict | None:
     """The model JSON's optional `fuse` block (paths relative to the JSON); None when absent (the feature is off):
         "fuse": {"student": ["<k0>.onnx", "<k1>.onnx"], "tau": 0.97, "combine": "mean",
-                 "face": {"yunet": "yunet.onnx", "landmarker": "face_landmarker.task", "facex": "facex.onnx"}}
+                 "face": {"yunet": "yunet.onnx", "landmarker": "face_landmarker.task", "facex": "facex.onnx"},
+                 "yawn": {"jaw_open": 0.5, "hold_s": 1.0}}
     `student` is one path or a list (the mean of their softmax probabilities); `tau` is required; `face` is optional
-    (these defaults)."""
+    (these defaults); `yawn` is optional and turns the YAWN cue on (ddd.yawn; it uses face.landmarker)."""
     c = meta.get("fuse")
     if c is None:
         return None
-    if not isinstance(c, dict) or set(c) - {"student", "tau", "combine", "face"}:
+    if not isinstance(c, dict) or set(c) - {"student", "tau", "combine", "face", "yawn"}:
         raise ValueError(f"fuse: unknown keys or not an object: {c!r}")
     st = [c["student"]] if isinstance(c.get("student"), str) else list(c.get("student") or [])
     if not st or not all(isinstance(p, str) and p for p in st):
@@ -295,12 +328,26 @@ def fuse_config(meta: dict) -> dict | None:
         raise ValueError(f"fuse.tau must be a number in (0, 1), not {c.get('tau')!r}")
     if c.get("combine", "mean") != "mean":
         raise ValueError(f"fuse.combine: only 'mean', not {c['combine']!r}")
-    return {"student": st, "tau": float(c["tau"]), "combine": "mean", "face": _face_files(c, "fuse")}
+    out = {"student": st, "tau": float(c["tau"]), "combine": "mean", "face": _face_files(c, "fuse")}
+    if "yawn" in c:
+        out["yawn"] = yawn_config(c["yawn"])
+    return out
 
 
-def runner_for(model, smoothing: config.SmoothingConfig, live: bool = True) -> StripRunner | None:
+def yawn_cue(c: dict, base: Path, classes: list, fps: float | None):
+    """The YAWN cue a parsed fuse block asks for, or None. Its alerts are named by the app's "yawn" class."""
+    if "yawn" not in c:
+        return None
+    if "yawn" not in classes:
+        raise ValueError("fuse.yawn needs a 'yawn' class in the model's classes")
+    from .yawn import MPJaw, YawnCue
+    return YawnCue(MPJaw(base / c["face"]["landmarker"]), fps=fps, name=classes.index("yawn"), **c["yawn"])
+
+
+def runner_for(model, smoothing: config.SmoothingConfig, live: bool = True, fps: float | None = None) -> StripRunner | None:
     """The FUSE or FUSE_V runner a model JSON asks for, or None (no block: the app exactly as before). Both OR with the app's
-    alert mode, so the model needs `alert_threshold`; the app model gives W from its own forward pass (Model.feats)."""
+    alert mode, so the model needs `alert_threshold`; the app model gives W from its own forward pass (Model.feats).
+    fps: the source's frame rate when frame n is at t = n / fps (a file), else None (a camera); used by the YAWN cue only."""
     meta = model.meta
     if "fuse" in meta and "fusev" in meta:
         raise ValueError("a model JSON has either a fuse or a fusev block, not both")
@@ -312,6 +359,7 @@ def runner_for(model, smoothing: config.SmoothingConfig, live: bool = True) -> S
         from .fusev import from_model
         return from_model(model, smoothing, live)
     c, base = fuse_config(meta), Path(model.json_path).parent
+    yawn = yawn_cue(c, base, model.info["classes"], fps)
     tokens = AppTokenSource(model.crop, face_tokens(base, c["face"]))
     return FuseRunner(tokens, MeanStudent([OnnxStudent(base / p) for p in c["student"]]), model.info["tones"], c["tau"],
-                      w_of=lambda: model.feats.get(W_NODE))
+                      w_of=lambda: model.feats.get(W_NODE), yawn=yawn)
