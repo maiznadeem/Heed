@@ -10,17 +10,23 @@ def r5(x: float) -> float:
 
 
 class Processor:
-    def __init__(self, model, smoothing: SmoothingConfig, recorder: Recorder, fuse=None):
+    def __init__(self, model, smoothing: SmoothingConfig, recorder: Recorder, fuse=None, still: bool = False):
         """fuse: an optional ddd.fuse runner (FUSE or FUSE_V, see ddd.fuse.runner_for); its output goes to state[fuse.key].
-        None (the default) = the app alone, records unchanged."""
-        self.model, self.recorder, self.fuse = model, recorder, fuse
+        None (the default) = the app alone, records unchanged. still: the source is one picture, which the caller feeds
+        ddd.smoothing.still_frames times so the smoother's hold runs; the model infers it once and the later frames reuse that
+        output (infer_ms 0), and a runner with photo() (FUSE) scores it once, as one strip with only its middle tile, instead of
+        waiting for strips that never complete."""
+        self.model, self.recorder, self.fuse, self.still = model, recorder, fuse, still
+        self.still_out = None       # a still's (probabilities, 0 ms) after its first frame
         th = alert_threshold(model.meta)
         self.smoother = Smoother(smoothing, model.info["tones"] if th is not None else None, th)
         self.fps = FpsMeter()
         self.i = 0
 
     def step(self, frame, t: float, src_frame: int) -> dict:
-        raw, ms = self.model.infer(frame)
+        raw, ms = self.still_out or self.model.infer(frame)
+        if self.still:
+            self.still_out = (raw, 0.0)
         s = self.smoother.update(t, raw)
         ev = s.event and {"t": r5(s.event["t"]), "class": s.event["class"], "conf": r5(s.event["conf"]), "p": r5(s.event["p"])}
         state = {
@@ -32,7 +38,8 @@ class Processor:
         if self.smoother.alert_threshold is not None:   # alert mode only, so old records keep their shape
             state["p_distracted"] = None if s.p_distracted is None else round(s.p_distracted, 4)
         if self.fuse is not None:                        # FUSE / FUSE_V only, so other records keep their shape
-            state[self.fuse.key] = self.fuse.step(frame, t, state)
+            photo = self.still and getattr(self.fuse, "photo", None)
+            state[self.fuse.key] = photo(frame, state) if photo else self.fuse.step(frame, t, state)
         self.i += 1
         self.recorder.frame(state)
         return state

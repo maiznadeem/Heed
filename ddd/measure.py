@@ -6,7 +6,8 @@ where a class id is one of the model's `classes` from the sessions' recorded mod
 models, e.g. "phone" for others); segments with any other class, e.g. "none", are not scored. A session belongs to a clip when its source file name
 equals the clip's file; with several sessions of one clip the newest is used. A frame is inside a segment when its
 position in the clip, src_frame / fps, is in [start_s, end_s). A session recorded with --loop is scored on its first
-pass only (up to the first frame whose src_frame goes back); the frames left out are counted in the report.
+pass only (up to the first frame whose src_frame goes back); the frames left out are counted in the report. A still (its
+session's source has still_frames) is scored on its last row only: the decision once the smoother's hold has run.
 
 Per true class: frames, raw top-1 hits (argmax of the unsmoothed probabilities) and shown hits (the smoothed, held state
 on screen), with "Not sure" counted separately. When the model has an `alert_threshold`, also alert precision and recall
@@ -74,6 +75,8 @@ def measure(labels: dict, sessions_root: Path) -> dict:
         # a session recorded with --loop starts src_frame at 0 again on every pass: only the first pass is scored
         cut = next((k for k in range(1, len(rows)) if rows[k]["src_frame"] < rows[k - 1]["src_frame"]), len(rows))
         rows, looped = rows[:cut], len(rows) - cut
+        if session["source"].get("still_frames"):     # a still: fed again for the smoother's hold, its last row is its decision
+            rows, looped = rows[-1:], 0
         n_used = 0
         for s, c in segs:
             seconds[c] += s["end_s"] - s["start_s"]
