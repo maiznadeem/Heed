@@ -384,7 +384,8 @@ Without `--out`, sessions go to `./sessions` (or the folder named by `DDD_OUT`).
   app's own alerts are not delayed.
 - **Turning it on.** Install the extra (`uv sync --extra fuse`: onnx and MediaPipe) and add a `fuse` block to a two-tower
   model's JSON. `docs/fuse-model.example.json` shows one. The usual commands then run with it, and every frame in
-  `frames.jsonl` gets a `fuse` record with each 0.25 s decision.
+  `frames.jsonl` gets a `fuse` record with each 0.25 s decision. The page then shows FUSE's alert, tagged "app",
+  "temporal" or "yawn" by where it came from.
 - **What it needs.** The student fold models, a CLIP face tower, and two face models that we do not ship: YuNet (OpenCV Zoo,
   MIT) and the MediaPipe Face Landmarker (Apache 2.0). [docs/FUSE-SHIP.md](docs/FUSE-SHIP.md) says where to get each file,
   how the strip and the tokens are made, and what FUSE costs on CPU and GPU.

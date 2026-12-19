@@ -101,7 +101,12 @@ camera / file frame (t, BGR)
   which is 1 s old because of the look-ahead.
   - `source` is "app", "student" or null. The app wins both the source and the name.
   - `s` and `t_moment` belong to that latest moment.
-- The page does not draw `state["fuse"]` yet. It is in the record and in the state the page receives.
+- **What the page shows.** With a `fuse` block the page shows FUSE's decision, not the smoother's: the class `name`
+  (the model's label; "Watching" when FUSE does not alert) with a small tag for its `source`: "app", "temporal" (the
+  student) or "yawn". A student-only alert shows the student's `s` as its number; otherwise the number is the app's
+  probability of that class. The strip and the log follow FUSE's changes, and the log row carries the tag.
+  `ddd.core.display_alert` is the same rule in Python, and `ddd.render` checks every drawn frame against it
+  (`fuse_on_page` in its `.frames.jsonl`). Without a `fuse` block the page, the records and the films are unchanged.
 
 ### The token
 

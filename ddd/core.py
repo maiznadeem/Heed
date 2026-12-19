@@ -1,5 +1,6 @@
 """One frame in, one state out: infer -> smooth -> record. Shared by the live pipeline and the batch runner."""
 from .config import SmoothingConfig
+from .fuse import app_alert
 from .model import alert_threshold
 from .record import FpsMeter, Recorder
 from .smoothing import Smoother
@@ -7,6 +8,16 @@ from .smoothing import Smoother
 
 def r5(x: float) -> float:
     return round(float(x), 5)
+
+
+def display_alert(state: dict, tones: list[str]) -> tuple[bool, int, str | None]:
+    """The decision the page shows for this state: (alert, class, source). FUSE's ("alert", "name", "source") when the state
+    has a "fuse" block, else the app's smoother as before: (its shown class has a distracted tone, "shown", None).
+    ddd/web/app.js applies the same rule (displayed()); ddd.render checks every drawn frame against this."""
+    f = state.get("fuse")
+    if f is not None:
+        return bool(f["alert"]), int(f["name"]), f["source"]
+    return app_alert(state, tones), int(state["shown"]), None
 
 
 class Processor:
