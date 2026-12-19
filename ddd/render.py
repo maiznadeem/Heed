@@ -26,6 +26,7 @@ from pathlib import Path
 import cv2
 
 from . import config
+from .core import display_alert
 from .pipeline import encode_jpeg
 from .server import Hub, make_hello
 
@@ -167,6 +168,20 @@ class Chrome:
         shutil.rmtree(self.profile, ignore_errors=True)
 
 
+FUSE_TAG = {"app": "app", "student": "temporal", "yawn": "yawn"}   # app.js FUSE_TAG
+
+
+def check_fuse_drawn(n: int, state: dict, page: dict, hello: dict) -> dict:
+    """The page's drawn class, hero name and source tag for a FUSE state must be display_alert's -> {alert, name, source}."""
+    alert, name, source = display_alert(state, hello["tones"])
+    unsure = "Watching" if hello["model"].get("alert_threshold") is not None else "Not sure"   # app.js unsureLabel
+    want = {"cls": name, "tag": FUSE_TAG.get(source, ""), "name": unsure if name == -1 else hello["labels"][name]}
+    got = {"cls": page["fuse"]["cls"], "tag": page["fuse"]["tag"], "name": page["name"]}
+    if got != want:
+        raise RuntimeError(f"output frame {n}: the page draws {got} for session frame {state['i']}, FUSE says {want}")
+    return {"alert": alert, "name": name, "source": source}
+
+
 def ffmpeg_writer(out: Path, fps: int) -> subprocess.Popen:
     return subprocess.Popen(
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "image2pipe", "-framerate", str(fps), "-c:v", "png",
@@ -224,12 +239,15 @@ def render(session_dir: Path, out: Path, fps: int = 60, start: float = 0.0, end:
             page = chrome.eval(f"__render.step({n * 1000 / fps!r}, {json.dumps(due)}, {json.dumps(jpeg)})")
             if shown is not None and page["i"] != shown["i"]:
                 raise RuntimeError(f"output frame {n}: page shows session frame {page['i']}, expected {shown['i']}")
+            row = {"n": n, "t_out": round(n / fps, 6), "t_session": round(t, 6),
+                   "session_i": page["i"], "src_frame": page["src_frame"], "t_frame": page["t"],
+                   "shown": page["shown"], "shown_conf": page["shown_conf"], "num_on_page": page["num"],
+                   "name_on_page": page["name"]}
+            if "fuse" in page:   # FUSE on: what the page draws must be FUSE's decision
+                row["fuse_on_page"] = check_fuse_drawn(n, shown, page, hello)
             png = base64.b64decode(chrome.call("Page.captureScreenshot", format="png", optimizeForSpeed=True)["data"])
             ffm.stdin.write(png)
-            sidecar.write(json.dumps({"n": n, "t_out": round(n / fps, 6), "t_session": round(t, 6),
-                                      "session_i": page["i"], "src_frame": page["src_frame"], "t_frame": page["t"],
-                                      "shown": page["shown"], "shown_conf": page["shown_conf"], "num_on_page": page["num"],
-                                      "name_on_page": page["name"]}, separators=(",", ":")) + "\n")
+            sidecar.write(json.dumps(row, separators=(",", ":")) + "\n")
             if progress and (n + 1) % 60 == 0:
                 el = time.perf_counter() - t0
                 print(f"  {n + 1}/{len(steps)} frames, {el / ((n + 1) / fps):.1f} s of render per s of film", file=sys.stderr)

@@ -82,22 +82,28 @@ class Hub:
 
     # on the event loop
     def _fanout(self, state, jpeg):
-        self.track(state)
+        logged = self.track(state)
         head = json.dumps(state, separators=(",", ":")).encode()
         packet = struct.pack(">I", len(head)) + head + jpeg
         for c in self.clients:
-            c.put(packet, keep=bool(state["event"]))
+            c.put(packet, keep=logged)
 
-    def track(self, state):
-        """Keep the last 60 s of shown-state segments and the last events for the next hello."""
-        t = state["t"]
-        if not self.segments or self.segments[-1][1] != state["shown"]:
-            self.segments.append([t, state["shown"]])
+    def track(self, state) -> bool:
+        """Keep the last 60 s of shown-state segments and the last events for the next hello; True when the state logs an
+        event. With a "fuse" block the shown state is FUSE's class (ddd.core.display_alert) and each change of it after the
+        first frame is the event {t, class, source}, as the page logs it; the smoother's events, the app's alone, are not kept."""
+        t, f = state["t"], state.get("fuse")
+        shown = state["shown"] if f is None else f["name"]
+        ev = state["event"] if f is None else \
+            bool(self.segments) and self.segments[-1][1] != shown and {"t": t, "class": shown, "source": f["source"]}
+        if not self.segments or self.segments[-1][1] != shown:
+            self.segments.append([t, shown])
         while len(self.segments) > 1 and self.segments[1][0] < t - config.TIMELINE_SECONDS:
             self.segments.pop(0)
-        if state["event"]:
-            self.events.append(state["event"])
+        if ev:
+            self.events.append(ev)
         self.last_t = t
+        return bool(ev)
 
     def _status(self, status):
         self.status = status

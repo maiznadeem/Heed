@@ -51,6 +51,11 @@ let labels = [], shorts = [], colors = [], windowSec = 60, logMax = 6, UNSURE_LA
 const color = i => i === NOT_SURE ? UNSURE_COLOR : colors[i];
 const label = i => i === NOT_SURE ? UNSURE_LABEL : labels[i];
 const short = i => i === NOT_SURE ? UNSURE_LABEL : shorts[i];
+// What is shown: with FUSE on (the state has a "fuse" block) FUSE's decision, its class (-1 = no alert) and where its alert
+// came from, tagged by FUSE_TAG; without it the smoother's shown class, untagged, as before. ddd.core.display_alert is the
+// same rule in Python, and ddd.render checks every drawn frame against it.
+const FUSE_TAG = {app: 'app', student: 'temporal', yawn: 'yawn'};
+const displayed = s => s.fuse ? {cls: s.fuse.name, tag: FUSE_TAG[s.fuse.source] || ''} : {cls: s.shown, tag: ''};
 
 /* ---------------- class stack ---------------- */
 function buildStack() {
@@ -127,13 +132,14 @@ function swapText(container, text) {
 let events = [];   // newest first, at most logMax
 function logRow(ev, animate) {
   const r = document.createElement('div');
-  r.className = 'row glass' + (animate ? ' enter' : '');
+  r.className = 'row glass' + ('source' in ev ? ' fuse' : '') + (animate ? ' enter' : '');
   r.addEventListener('animationend', () => r.classList.remove('enter'));
   r.innerHTML = `<span class="mono"></span><span class="dot"></span><span></span><span class="mono r"></span>`;
   r.children[0].textContent = fmt(ev.t);
   r.children[1].style.setProperty('--c', color(ev.class));
   r.children[2].textContent = label(ev.class);
-  r.children[3].textContent = f2(ev.p ?? ev.conf);   // records made before "p" existed only have conf
+  // a FUSE change carries its source's tag; records made before "p" existed only have conf
+  r.children[3].textContent = 'source' in ev ? FUSE_TAG[ev.source] || '' : f2(ev.p ?? ev.conf);
   return r;
 }
 function ageLog() {   // brightness strictly follows age; only the newest row may still be entering
@@ -197,18 +203,26 @@ function drawRibbon(now) {
 let shownCls = null, live = false, status = 'running', fpsText = '';
 const stackEls = () => [...$('stack').children];
 function applyState(s) {
-  for (const ev of pendingEvents.splice(0)) {
+  const {cls: i, tag} = displayed(s), fuse = s.fuse;
+  if (fuse) {   // FUSE's changes make the log and the strip (as ddd.server.Hub.track keeps them); the smoother's are the app's alone
+    pendingEvents.length = 0;
+    if (history.length && history[history.length - 1].cls !== i) {
+      history.push({t0: s.t, cls: i});
+      if (!(events.length && s.t <= events[0].t)) pushEvent({t: s.t, class: i, source: fuse.source});
+    }
+  } else for (const ev of pendingEvents.splice(0)) {
     if (events.length && ev.t <= events[0].t) continue;   // already in the hello snapshot
     if (!history.length || history[history.length - 1].cls !== ev.class) history.push({t0: ev.t, cls: ev.class});
     pushEvent(ev);
   }
-  if (!history.length) history.push({t0: s.since_t, cls: s.shown});
+  if (!history.length) history.push({t0: fuse ? s.t : s.since_t, cls: i});
 
   fpsText = s.fps.toFixed(1) + ' fps';
   renderPill();
   $('clock').textContent = fmt(s.t);
 
-  const i = s.shown, c = color(i);
+  const c = color(i);
+  if ($('tag').textContent !== tag) { $('tag').textContent = tag; $('tag').hidden = !tag; }
   if (shownCls !== i) {
     shownCls = i;
     swapText($('name'), label(i));
@@ -216,11 +230,12 @@ function applyState(s) {
     $('fill').style.setProperty('--c', c);
     stackEls().forEach((el, k) => el.classList.toggle('on', k === i));
   }
-  $('since').textContent = fmt(s.since_t);
+  $('since').textContent = fmt(fuse ? history[history.length - 1].t0 : s.since_t);
   // The big number is the shown class's own probability, the same value as its row in the list. (shown_conf, the
-  // share that set the state in alert mode, stays in the record.)
+  // share that set the state in alert mode, stays in the record.) A FUSE alert raised by the temporal student alone shows
+  // the student's score s instead, the number that raised it.
   // While watching (not sure yet) no number is shown: a confident-looking value under "Watching" reads as a contradiction.
-  const big = i === NOT_SURE ? null : s.probs[i];
+  const big = i === NOT_SURE ? null : fuse && fuse.source === 'student' ? fuse.s : s.probs[i];
   $('num').textContent = big === null ? '–' : f2(big);
   $('fill').style.width = (big === null ? 0 : big * 100) + '%';
   stackEls().forEach((el, k) => {
@@ -231,7 +246,7 @@ function applyState(s) {
 
   // for verification: the state of the frame that is on the canvas right now
   const st = $('stage').dataset; st.i = s.i; st.t = s.t; st.srcFrame = s.src_frame; st.shown = s.shown; st.shownConf = s.shown_conf;
-  window.__ddd = {drawn: s, shownText: $('num').textContent};
+  window.__ddd = {drawn: s, shownText: $('num').textContent, cls: i, tag};
 }
 
 // The header says "Heed | <file>"; a word appears only when the feed is not running. The model and the processing rate
@@ -354,9 +369,12 @@ if (RENDER) {
       }
       syncAnimations();
       const d = window.__ddd && window.__ddd.drawn;
-      return {i: d ? d.i : null, src_frame: d ? d.src_frame : null, t: d ? d.t : null, shown: d ? d.shown : null,
-              shown_conf: d ? d.shown_conf : null, num: $('num').textContent,
-              name: ($('name').querySelector('.item:not(.out)') || {}).textContent || null, animations: document.getAnimations().length};
+      const out = {i: d ? d.i : null, src_frame: d ? d.src_frame : null, t: d ? d.t : null, shown: d ? d.shown : null,
+                   shown_conf: d ? d.shown_conf : null, num: $('num').textContent,
+                   name: ($('name').querySelector('.item:not(.out)') || {}).textContent || null, animations: document.getAnimations().length};
+      // with FUSE: the class drawn and the tag on screen (empty when hidden), for ddd.render to check against display_alert
+      if (d && d.fuse) out.fuse = {cls: window.__ddd.cls, tag: $('tag').hidden ? '' : $('tag').textContent};
+      return out;
     },
   };
 }
